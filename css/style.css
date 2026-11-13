@@ -58,6 +58,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: var(--lime-700); }
 h1, h2, h3, h4 { margin: 0; line-height: 1.25; }
+[hidden] { display: none !important; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
 /* ---------- Latar hiasan ---------- */
@@ -137,7 +138,7 @@ body.splashing .mountain { opacity: 0.85; -webkit-mask-image: linear-gradient(to
 .icon-btn.danger:hover { background: var(--alpa-bg); color: var(--alpa); }
 
 /* ---------- Form ---------- */
-.field { display: grid; gap: 6px; }
+.field { display: grid; gap: 6px; align-content: start; }
 .field > span { font-size: 13px; font-weight: 600; color: var(--ink-2); }
 .field small { color: var(--muted); font-size: 12px; }
 .input, .select, .textarea {
@@ -565,3 +566,10 @@ table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size
 @media (prefers-reduced-motion: reduce) {
   .splash *, .splash { animation-duration: .01s !important; animation-iteration-count: 1 !important; }
 }
+
+/* ---------- Kamera ---------- */
+.cam { position: relative; width: 100%; max-width: 380px; margin: 0 auto; aspect-ratio: 1 / 1; border-radius: 20px; overflow: hidden; background: #1d2414; }
+.cam video, .cam img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.cam video.mirror { transform: scaleX(-1); }
+.cam-guide { position: absolute; inset: 12%; border-radius: 50%; border: 2px dashed rgba(255,255,255,.75); box-shadow: 0 0 0 999px rgba(0,0,0,.18); pointer-events: none; }
+.cam-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: #fff; font-size: 14px; font-weight: 600; line-height: 1.5; }

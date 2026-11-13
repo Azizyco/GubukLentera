@@ -35,7 +35,7 @@ const DB = (() => {
   async function seed() {
     if (lload()) return;
     mem = {
-      kelas: [{ id: uid(), nama: "Kelas A", jumlah_pertemuan: 12, keterangan: "", created_at: now() }],
+      kelas: [],
       murid: [], pertemuan: [], presensi: [],
     };
     lsave();
@@ -117,8 +117,10 @@ const DB = (() => {
     // ----- foto -----
     async uploadFoto(blob) {
       if (useSb) {
-        const path = `${uid()}.jpg`;
-        chk(await sb.storage.from(BUCKET).upload(path, blob, { contentType: "image/jpeg", upsert: false }));
+        const type = blob.type || "image/webp";
+        const path = `${uid()}.${type === "image/webp" ? "webp" : "jpg"}`;
+        // nama file selalu unik → aman di-cache browser selama 1 tahun
+        chk(await sb.storage.from(BUCKET).upload(path, blob, { contentType: type, cacheControl: "31536000", upsert: false }));
         return sb.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
       }
       return await new Promise((res, rej) => {

@@ -27,6 +27,7 @@ const ICONS = {
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/>',
   trend: '<path d="m23 6-9.5 9.5-5-5L1 18"/><path d="M17 6h6v6"/>',
   layers: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/>',
   key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
@@ -131,7 +132,7 @@ function modal({ title, body, foot = "", wide = false }) {
   w.close = () => { w.classList.remove("show"); setTimeout(() => w.remove(), 200); w.onclose?.(); };
   w.addEventListener("mousedown", (e) => { if (e.target === w) w.close(); });
   w.addEventListener("click", (e) => { if (e.target.closest("[data-close]")) w.close(); });
-  setTimeout(() => $("input:not([type=file]),select,textarea", w)?.focus(), 60);
+  setTimeout(() => { if (!w.contains(document.activeElement)) $("input:not([type=file]),select,textarea", w)?.focus(); }, 60);
   return w;
 }
 document.addEventListener("keydown", (e) => {
@@ -156,21 +157,91 @@ async function withBusy(btn, fn) {
   finally { btn?.classList.remove("busy"); }
 }
 
-/* ---------- Kompres foto ---------- */
-function compressImage(file, max = 480) {
+/* ---------- Foto: potong persegi, perkecil, konversi ke WebP ---------- */
+const FOTO_SIZE = 400;
+async function toWebp(src, sw, sh, { mirror = false, biasY = 0.5 } = {}) {
+  const s = Math.min(sw, sh);
+  const sx = (sw - s) / 2, sy = (sh - s) * biasY;
+  const out = Math.min(FOTO_SIZE, s);
+  const c = document.createElement("canvas");
+  c.width = c.height = out;
+  const g = c.getContext("2d");
+  if (mirror) { g.translate(out, 0); g.scale(-1, 1); }
+  g.drawImage(src, sx, sy, s, s, 0, 0, out, out);
+  const enc = (type, q) => new Promise((r) => c.toBlob(r, type, q));
+  let b = await enc("image/webp", 0.8);
+  // Safari lama belum bisa membuat WebP → pakai JPEG sebagai cadangan
+  if (!b || b.type !== "image/webp") b = await enc("image/jpeg", 0.85);
+  if (!b) throw new Error("Gagal memproses foto");
+  return b;
+}
+function compressImage(file) {
   return new Promise((res, rej) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
     img.onload = () => {
-      const s = Math.min(1, max / Math.max(img.width, img.height));
-      const c = document.createElement("canvas");
-      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
-      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
       URL.revokeObjectURL(url);
-      c.toBlob((b) => (b ? res(b) : rej(new Error("Gagal memproses foto"))), "image/jpeg", 0.82);
+      // foto potret: geser potongan sedikit ke atas agar wajah tidak terpotong
+      const biasY = img.naturalHeight > img.naturalWidth ? 0.3 : 0.5;
+      toWebp(img, img.naturalWidth, img.naturalHeight, { biasY }).then(res, rej);
     };
-    img.onerror = () => rej(new Error("File bukan gambar yang valid"));
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("File bukan gambar yang valid")); };
     img.src = url;
+  });
+}
+
+/* ---------- Kamera langsung ---------- */
+// Mengembalikan Blob foto, atau null bila dibatalkan. Melempar error "unsupported" bila kamera tidak tersedia.
+async function cameraCapture() {
+  if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) throw new Error("unsupported");
+  const md = modal({
+    title: "Ambil Foto",
+    body: `<div class="cam"><video playsinline autoplay muted></video><img alt="Hasil foto" hidden><div class="cam-guide"></div><div class="cam-msg">Membuka kamera…</div></div>
+      <p class="muted" style="font-size:12.5px;margin:10px 0 0;text-align:center">Posisikan wajah murid di dalam lingkaran.</p>`,
+    foot: `<button class="btn btn-ghost left" data-flip hidden>${ic("refresh")}Ganti kamera</button>
+      <button class="btn btn-ghost" data-retake hidden>${ic("refresh")}Ulangi</button>
+      <button class="btn btn-primary" data-snap disabled>${ic("camera")}Ambil foto</button>
+      <button class="btn btn-primary" data-use hidden>${ic("check")}Gunakan foto</button>`,
+  });
+  const video = $("video", md), img = $("img", md), msg = $(".cam-msg", md), guide = $(".cam-guide", md);
+  const bFlip = $("[data-flip]", md), bRetake = $("[data-retake]", md), bSnap = $("[data-snap]", md), bUse = $("[data-use]", md);
+  let stream = null, facing = "environment", mirror = false, shot = null;
+  const stop = () => { stream?.getTracks().forEach((t) => t.stop()); stream = null; };
+  const live = (on) => {
+    video.hidden = !on; guide.hidden = !on; img.hidden = on;
+    bSnap.hidden = !on; bRetake.hidden = on; bUse.hidden = on;
+  };
+  async function start() {
+    stop(); live(true); bSnap.disabled = true;
+    msg.hidden = false; msg.textContent = "Membuka kamera…";
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 1280 } }, audio: false });
+      if (!md.isConnected) return stop();
+      video.srcObject = stream;
+      await video.play();
+      mirror = stream.getVideoTracks()[0]?.getSettings().facingMode !== "environment";
+      video.classList.toggle("mirror", mirror);
+      msg.hidden = true; bSnap.disabled = false;
+      const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+      bFlip.hidden = cams.length < 2;
+    } catch (e) {
+      msg.textContent = e.name === "NotAllowedError"
+        ? "Izin kamera ditolak. Izinkan akses kamera di pengaturan browser, atau tutup lalu pakai tombol Pilih foto."
+        : "Kamera tidak dapat dibuka. Tutup lalu pakai tombol Pilih foto.";
+    }
+  }
+  return new Promise((resolve) => {
+    let result = null;
+    md.onclose = () => { stop(); resolve(result); };
+    bSnap.onclick = () => withBusy(bSnap, async () => {
+      shot = await toWebp(video, video.videoWidth, video.videoHeight, { mirror });
+      img.src = URL.createObjectURL(shot);
+      stop(); live(false); bFlip.hidden = true;
+    });
+    bRetake.onclick = start;
+    bFlip.onclick = () => { facing = facing === "user" ? "environment" : "user"; start(); };
+    bUse.onclick = () => { result = shot; md.close(); };
+    start();
   });
 }
 
@@ -287,7 +358,7 @@ function viewDashboard() {
   const k = curKelas();
 
   // grafik per pertemuan untuk kelas terpilih
-  let chart = `<div class="empty">${ic("layers")}<b>Belum ada kelas</b>Buat kelas di menu Pengaturan.</div>`;
+  let chart = `<div class="empty">${ic("layers")}<b>Belum ada kelas</b>Tambahkan murid dan tuliskan kelasnya — kelas dibuat otomatis.</div>`;
   if (k) {
     const bars = [], xs = [];
     for (let n = 1; n <= k.jumlah_pertemuan; n++) {
@@ -492,14 +563,18 @@ function muridForm(m) {
     <form id="muridForm" class="form-grid">
       <div class="full photo-pick">
         <label class="ph" title="Pilih foto">${m.foto_url ? `<img src="${esc(m.foto_url)}" alt="">` : ic("camera")}<input type="file" accept="image/*" hidden name="foto"></label>
-        <div><b style="font-size:14px">Foto murid</b><div class="muted" style="font-size:12.5px;margin-bottom:8px">Opsional · JPG/PNG, otomatis diperkecil</div>
-          <div class="btns"><button type="button" class="btn btn-ghost btn-sm" data-pick>${ic("upload")}Pilih foto</button>
+        <input type="file" accept="image/*" capture="environment" hidden data-caminput>
+        <div><b style="font-size:14px">Foto murid</b><div class="muted" style="font-size:12.5px;margin-bottom:8px">Opsional · otomatis dipotong persegi &amp; dikonversi ke WebP</div>
+          <div class="btns"><button type="button" class="btn btn-primary btn-sm" data-cam>${ic("camera")}Kamera</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-pick>${ic("upload")}Pilih foto</button>
           <button type="button" class="btn btn-ghost btn-sm" data-rmfoto ${m.foto_url ? "" : "hidden"}>${ic("trash")}Hapus</button></div></div>
       </div>
       <label class="field full"><span>Nama lengkap *</span><input class="input" name="nama" required maxlength="100" value="${esc(m.nama || "")}" placeholder="cth. Ahmad Fauzi"></label>
-      <label class="field"><span>Kelas *</span><select class="select" name="kelas_id" required>
-        ${S.kelas.length ? "" : `<option value="">— buat kelas dulu di Pengaturan —</option>`}
-        ${S.kelas.map((k) => `<option value="${k.id}" ${k.id === m.kelas_id ? "selected" : ""}>${esc(k.nama)}</option>`).join("")}</select></label>
+      <label class="field"><span>Kelas *</span>
+        <input class="input" name="kelas_nama" list="kelasOpts" required maxlength="60" autocomplete="off"
+          value="${esc(kelasById(m.kelas_id)?.nama || "")}" placeholder="Ketik kelas, cth. Kelas 4 SD">
+        <datalist id="kelasOpts">${S.kelas.map((k) => `<option value="${esc(k.nama)}"></option>`).join("")}</datalist>
+        <small>Pilih yang sudah ada atau ketik nama baru — kelas baru dibuat otomatis.</small></label>
       <label class="field"><span>Jenis kelamin</span><select class="select" name="jenis_kelamin">
         <option value="">—</option><option value="L" ${m.jenis_kelamin === "L" ? "selected" : ""}>Laki-laki</option><option value="P" ${m.jenis_kelamin === "P" ? "selected" : ""}>Perempuan</option></select></label>
       <label class="field"><span>Tanggal lahir</span><input class="input" type="date" name="tanggal_lahir" value="${esc(m.tanggal_lahir || "")}"></label>
@@ -511,14 +586,23 @@ function muridForm(m) {
     foot: `<button class="btn btn-ghost" data-close>Batal</button><button class="btn btn-primary" data-save>${ic("check")}Simpan</button>`,
   });
   const f = $("#muridForm", md), file = $("input[type=file]", md), ph = $(".ph", md), rm = $("[data-rmfoto]", md);
+  const camInput = $("[data-caminput]", md);
+  const setFoto = (blob) => {
+    fotoBlob = blob;
+    ph.innerHTML = `<img src="${URL.createObjectURL(blob)}" alt="">`; ph.appendChild(file);
+    rm.hidden = false; fotoRemoved = false;
+  };
+  const fromInput = (inp) => async () => {
+    const fl = inp.files[0]; inp.value = "";
+    if (!fl) return;
+    try { setFoto(await compressImage(fl)); } catch (e) { toast(e.message, "err"); }
+  };
   $("[data-pick]", md).onclick = () => file.click();
-  file.onchange = async () => {
-    if (!file.files[0]) return;
-    try {
-      fotoBlob = await compressImage(file.files[0]);
-      ph.innerHTML = `<img src="${URL.createObjectURL(fotoBlob)}" alt="">`; ph.appendChild(file);
-      rm.hidden = false; fotoRemoved = false;
-    } catch (e) { toast(e.message, "err"); }
+  file.onchange = fromInput(file);
+  camInput.onchange = fromInput(camInput);
+  $("[data-cam]", md).onclick = async () => {
+    try { const b = await cameraCapture(); if (b) setFoto(b); }
+    catch { camInput.click(); } // browser tanpa akses kamera langsung → kamera bawaan HP / pilih file
   };
   rm.onclick = () => { fotoBlob = null; fotoRemoved = true; ph.innerHTML = ic("camera"); ph.appendChild(file); rm.hidden = true; };
   f.onsubmit = (e) => { e.preventDefault(); $("[data-save]", md).click(); };
@@ -526,20 +610,34 @@ function muridForm(m) {
     if (!f.reportValidity()) return;
     const fd = new FormData(f);
     const row = {};
-    for (const k of ["nama", "kelas_id", "jenis_kelamin", "tanggal_lahir", "sekolah", "no_hp", "nama_ortu", "alamat"]) {
+    for (const k of ["nama", "jenis_kelamin", "tanggal_lahir", "sekolah", "no_hp", "nama_ortu", "alamat"]) {
       const v = String(fd.get(k) || "").trim();
       row[k] = v || null;
     }
+    const kelasNama = String(fd.get("kelas_nama") || "").trim().replace(/\s+/g, " ");
     withBusy(e.currentTarget, async () => {
+      const kelasBaru = await kelasByNama(kelasNama);
+      row.kelas_id = kelasBaru.k.id;
       if (fotoBlob) row.foto_url = await DB.uploadFoto(fotoBlob);
       else if (fotoRemoved) row.foto_url = null;
       if ((fotoBlob || fotoRemoved) && m.foto_url) await DB.removeFoto(m.foto_url);
       if (isNew) S.murid.push(await DB.insert("murid", row));
       else Object.assign(S.murid.find((x) => x.id === m.id), await DB.update("murid", m.id, row));
+      setKelas(row.kelas_id);
       reindex(); md.close(); render();
-      toast(isNew ? `${row.nama} ditambahkan & otomatis masuk daftar presensi` : "Data murid diperbarui");
+      toast(isNew ? `${row.nama} ditambahkan ke ${kelasBaru.k.nama} & otomatis masuk daftar presensi` : "Data murid diperbarui");
+      if (kelasBaru.created) toast(`Kelas baru "${kelasBaru.k.nama}" dibuat (12 pertemuan, bisa diubah di Pengaturan)`);
     });
   };
+}
+
+/* Cari kelas berdasarkan nama (tidak peka huruf besar/kecil); buat otomatis bila belum ada. */
+async function kelasByNama(nama) {
+  const found = S.kelas.find((k) => k.nama.trim().toLowerCase() === nama.toLowerCase());
+  if (found) return { k: found, created: false };
+  const k = await DB.insert("kelas", { nama, jumlah_pertemuan: 12, keterangan: null });
+  S.kelas.push(k);
+  return { k, created: true };
 }
 
 /* =============================================================
@@ -556,7 +654,7 @@ function pertState(k, n) {
 }
 function viewPresensi() {
   if (!S.kelas.length)
-    return `<section class="card glass"><div class="empty">${ic("layers")}<b>Belum ada kelas</b>Buat kelas dan jumlah pertemuannya terlebih dahulu.<br><button class="btn btn-primary" data-action="go" data-to="pengaturan">Ke Pengaturan</button></div></section>`;
+    return `<section class="card glass"><div class="empty">${ic("layers")}<b>Belum ada kelas</b>Tambahkan murid dan tuliskan kelasnya — kelas otomatis muncul di sini.<br><button class="btn btn-primary" data-action="addMurid">${ic("plus")}Tambah Murid</button></div></section>`;
   const k = curKelas();
   const sel = S.pertemuan.find((p) => p.id === S.selPertId && p.kelas_id === k.id);
   const nums = [];

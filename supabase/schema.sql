@@ -94,7 +94,5 @@ create policy "public update foto" on storage.objects for update to anon, authen
 create policy "public delete foto" on storage.objects for delete to anon, authenticated
   using (bucket_id = 'foto-murid');
 
--- ---------- Data awal ----------
-insert into public.kelas (nama, jumlah_pertemuan)
-select 'Kelas A', 12
-where not exists (select 1 from public.kelas);
+-- Kelas tidak perlu dibuat di sini: kelas otomatis dibuat saat
+-- menambahkan murid dengan nama kelas baru.
