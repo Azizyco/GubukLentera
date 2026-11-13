@@ -76,40 +76,52 @@ const pref = {
 };
 
 /* ---------- State ---------- */
+const DEFAULT_PERTEMUAN = 12;
 const S = {
-  kelas: [], murid: [], pertemuan: [], presensi: [],
-  presByPert: new Map(), presByMurid: new Map(),
-  kelasId: pref.get("kelas", null),
-  selPertId: null,
-  draft: {},
-  dirty: false,
+  kelas: [], murid: [], pm: [],          // pm = pertemuan_murid (pertemuan milik tiap murid)
+  pmByMurid: new Map(),
+  muridId: pref.get("murid", null),      // murid terpilih di halaman Presensi
+  presKelas: pref.get("presKelas", ""), presQ: "",
+  dashKelas: "", rekapKelas: pref.get("rekapKelas", ""),
   muridQ: "", muridKelas: "",
 };
 
 function reindex() {
-  S.presByPert = new Map();
-  S.presByMurid = new Map();
-  for (const p of S.presensi) {
-    if (!S.presByPert.has(p.pertemuan_id)) S.presByPert.set(p.pertemuan_id, []);
-    S.presByPert.get(p.pertemuan_id).push(p);
-    if (!S.presByMurid.has(p.murid_id)) S.presByMurid.set(p.murid_id, []);
-    S.presByMurid.get(p.murid_id).push(p);
+  S.pmByMurid = new Map();
+  for (const r of S.pm) {
+    if (!S.pmByMurid.has(r.murid_id)) S.pmByMurid.set(r.murid_id, []);
+    S.pmByMurid.get(r.murid_id).push(r);
   }
+  for (const a of S.pmByMurid.values()) a.sort((x, y) => x.nomor - y.nomor);
   S.kelas.sort(byNama);
   S.murid.sort(byNama);
-  if (!S.kelas.find((k) => k.id === S.kelasId)) S.kelasId = S.kelas[0]?.id || null;
+  for (const k of ["presKelas", "rekapKelas", "dashKelas", "muridKelas"])
+    if (S[k] && S[k] !== "__none" && !kelasById(S[k])) S[k] = "";
 }
 async function loadAll() {
-  const [kelas, murid, pertemuan, presensi] = await Promise.all(["kelas", "murid", "pertemuan", "presensi"].map((t) => DB.list(t)));
-  Object.assign(S, { kelas, murid, pertemuan, presensi });
+  const [kelas, murid, pm] = await Promise.all(["kelas", "murid", "pertemuan_murid"].map((t) => DB.list(t)));
+  Object.assign(S, { kelas, murid, pm });
   reindex();
 }
 const kelasById = (id) => S.kelas.find((k) => k.id === id);
-const muridOf = (kid) => S.murid.filter((m) => m.kelas_id === kid);
-const pertOf = (kid) => S.pertemuan.filter((p) => p.kelas_id === kid);
-const pertAt = (kid, n) => S.pertemuan.find((p) => p.kelas_id === kid && p.nomor === n);
-const curKelas = () => kelasById(S.kelasId);
-function setKelas(id) { S.kelasId = id; pref.set("kelas", id); }
+const kelasNama = (m) => kelasById(m?.kelas_id)?.nama || "Tanpa kelas";
+const muridById = (id) => S.murid.find((m) => m.id === id);
+const muridIn = (kid) => (!kid ? S.murid : kid === "__none" ? S.murid.filter((m) => !m.kelas_id) : S.murid.filter((m) => m.kelas_id === kid));
+const pmOf = (mid) => S.pmByMurid.get(mid) || [];
+const pmAt = (mid, n) => pmOf(mid).find((r) => r.nomor === n);
+const recOf = (mid) => pmOf(mid).filter((r) => r.status); // pertemuan yang sudah diabsen
+const maxNomor = (mid) => Math.max(0, ...pmOf(mid).map((r) => r.nomor));
+const jumlahOf = (m) => Math.max(Number(m.jumlah_pertemuan) || DEFAULT_PERTEMUAN, maxNomor(m.id));
+function muridStat(m) {
+  const rec = recOf(m.id), c = countStatus(rec);
+  return { c, n: rec.length, rate: pct(c.hadir, rec.length), total: jumlahOf(m) };
+}
+const kelasSelect = (key, val, full = false) =>
+  `<select class="select" style="${full ? "" : "width:auto"}" data-change="${key}" aria-label="Pilih kelas">
+    <option value="">Semua kelas</option>
+    ${S.kelas.map((k) => `<option value="${k.id}" ${k.id === val ? "selected" : ""}>${esc(k.nama)}</option>`).join("")}
+    ${S.murid.some((m) => !m.kelas_id) ? `<option value="__none" ${val === "__none" ? "selected" : ""}>Tanpa kelas</option>` : ""}
+  </select>`;
 
 /* ---------- Toast, modal, konfirmasi ---------- */
 function toast(msg, type = "ok") {
@@ -251,9 +263,9 @@ async function cameraCapture() {
 const ROUTES = {
   dashboard: { title: "Dashboard", sub: "Ringkasan kehadiran murid", icon: "dashboard", view: viewDashboard },
   murid: { title: "Data Murid", sub: "Tambah, ubah, hapus, dan cari murid", icon: "users", view: viewMurid },
-  presensi: { title: "Presensi", sub: "Klik nomor pertemuan untuk mengabsen", icon: "presensi", view: viewPresensi },
+  presensi: { title: "Presensi", sub: "Pilih murid, lalu klik nomor pertemuannya", icon: "presensi", view: viewPresensi },
   rekap: { title: "Rekap Presensi", sub: "Riwayat & persentase kehadiran", icon: "rekap", view: viewRekap },
-  pengaturan: { title: "Pengaturan", sub: "Kelas, jumlah pertemuan, dan data", icon: "settings", view: viewPengaturan },
+  pengaturan: { title: "Pengaturan", sub: "Kelas dan cadangan data", icon: "settings", view: viewPengaturan },
 };
 
 async function startApp() {
@@ -316,10 +328,6 @@ let currentRoute = null;
 function route() {
   let key = location.hash.slice(1) || "dashboard";
   if (!ROUTES[key]) key = "dashboard";
-  if (S.dirty && currentRoute === "presensi" && key !== "presensi") {
-    if (!confirm("Perubahan presensi belum disimpan. Tinggalkan halaman?")) { location.hash = "#presensi"; return; }
-    S.dirty = false;
-  }
   currentRoute = key;
   const r = ROUTES[key];
   $("#pgTitle").textContent = r.title;
@@ -333,7 +341,6 @@ function route() {
 const render = () => { const v = $("#view"); if (v && currentRoute) v.innerHTML = ROUTES[currentRoute].view(); afterRender[currentRoute]?.(); };
 const afterRender = {};
 window.addEventListener("hashchange", () => { if ($("#app")) route(); });
-window.addEventListener("beforeunload", (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
 
 /* ---------- Delegasi aksi ---------- */
 const actions = {};
@@ -351,21 +358,22 @@ actions.go = (el) => { location.hash = "#" + el.dataset.to; };
    DASHBOARD
    ============================================================= */
 function viewDashboard() {
-  const total = S.presensi.length;
-  const c = countStatus(S.presensi);
+  const allRec = S.pm.filter((r) => r.status);
+  const total = allRec.length;
+  const c = countStatus(allRec);
   const rate = pct(c.hadir, total);
-  const terlaksana = S.pertemuan.filter((p) => S.presByPert.has(p.id)).length;
-  const k = curKelas();
+  const hariIni = allRec.filter((r) => r.tanggal === toISO(new Date())).length;
 
-  // grafik per pertemuan untuk kelas terpilih
-  let chart = `<div class="empty">${ic("layers")}<b>Belum ada kelas</b>Tambahkan murid dan tuliskan kelasnya — kelas dibuat otomatis.</div>`;
-  if (k) {
+  // grafik: persentase hadir untuk setiap nomor pertemuan (murid pada kelas terpilih)
+  const ms = muridIn(S.dashKelas);
+  const maxN = Math.max(0, ...ms.map(jumlahOf));
+  let chart = `<div class="empty">${ic("users")}<b>Belum ada murid</b>Tambahkan murid untuk melihat grafik.</div>`;
+  if (ms.length && maxN) {
     const bars = [], xs = [];
-    for (let n = 1; n <= k.jumlah_pertemuan; n++) {
-      const p = pertAt(k.id, n);
-      const rec = p ? S.presByPert.get(p.id) || [] : [];
+    for (let n = 1; n <= maxN; n++) {
+      const rec = ms.map((m) => pmAt(m.id, n)).filter((r) => r?.status);
       const r = pct(countStatus(rec).hadir, rec.length);
-      const title = p ? `Pertemuan ${n} · ${fmtD(p.tanggal)} · ${rec.length ? r + "% hadir" : "belum diabsen"}` : `Pertemuan ${n} · belum dijadwalkan`;
+      const title = rec.length ? `Pertemuan ke-${n} · ${r}% hadir (${rec.length} murid tercatat)` : `Pertemuan ke-${n} · belum ada data`;
       bars.push(rec.length
         ? `<div class="bar" title="${esc(title)}"><em>${r}%</em><i style="height:${Math.max(r, 3)}%"></i></div>`
         : `<div class="bar none" title="${esc(title)}"><em>&nbsp;</em><i style="height:8%"></i></div>`);
@@ -374,15 +382,12 @@ function viewDashboard() {
     chart = `<div class="bars">${bars.join("")}</div><div class="bar-x">${xs.join("")}</div>`;
   }
 
-  // donut komposisi
   let acc = 0;
   const stops = STATUS_KEYS.map((s) => { const a = acc; acc += total ? (c[s] / total) * 360 : 0; return `${STATUS[s].color} ${a}deg ${acc}deg`; });
   const donutBg = total ? `conic-gradient(${stops.join(",")})` : "conic-gradient(#e7eed6 0 360deg)";
 
-  // terbaru & perlu perhatian
-  const recent = [...S.pertemuan].sort((a, b) => b.tanggal.localeCompare(a.tanggal)).slice(0, 5);
-  const attention = S.murid
-    .map((m) => { const r = S.presByMurid.get(m.id) || []; return { m, n: r.length, rate: pct(countStatus(r).hadir, r.length) }; })
+  const recent = [...S.pm].sort((a, b) => b.tanggal.localeCompare(a.tanggal) || String(b.updated_at).localeCompare(String(a.updated_at))).slice(0, 6);
+  const attention = S.murid.map((m) => ({ m, ...muridStat(m) }))
     .filter((x) => x.n > 0 && x.rate < 75).sort((a, b) => a.rate - b.rate).slice(0, 5);
 
   const hour = new Date().getHours();
@@ -392,7 +397,7 @@ function viewDashboard() {
   <div class="stack">
     <section class="hero">
       <h1>${salam}, Kakak Pengajar!</h1>
-      <p>Selamat datang di sistem presensi bimbingan belajar <b>Gubuk Lentera</b>. Pantau kehadiran murid dan isi presensi setiap pertemuan dengan mudah.</p>
+      <p>Selamat datang di sistem presensi bimbingan belajar <b>Gubuk Lentera</b>. Setiap murid punya jadwal pertemuannya sendiri — pilih murid, lalu klik nomor pertemuannya.</p>
       <div class="actions">
         <button class="btn btn-light" data-action="go" data-to="presensi">${ic("presensi")}Isi Presensi</button>
         <button class="btn btn-outline" data-action="addMurid">${ic("plus")}Tambah Murid</button>
@@ -403,14 +408,14 @@ function viewDashboard() {
     <section class="stats">
       <div class="stat glass"><div class="ico">${ic("users", "ic-lg")}</div><div><b>${S.murid.length}</b><span>Total Murid</span></div></div>
       <div class="stat glass"><div class="ico b">${ic("layers", "ic-lg")}</div><div><b>${S.kelas.length}</b><span>Kelas</span></div></div>
-      <div class="stat glass"><div class="ico y">${ic("calendar", "ic-lg")}</div><div><b>${terlaksana}</b><span>Pertemuan Terlaksana</span></div></div>
+      <div class="stat glass"><div class="ico y">${ic("calendar", "ic-lg")}</div><div><b>${total}</b><span>Pertemuan Tercatat${hariIni ? ` · ${hariIni} hari ini` : ""}</span></div></div>
       <div class="stat glass"><div class="ico">${ic("trend", "ic-lg")}</div><div><b>${rate}%</b><span>Rata-rata Kehadiran</span></div></div>
     </section>
 
     <div class="grid-2">
       <section class="card glass">
-        <div class="card-h"><div class="grow"><h3>Kehadiran per Pertemuan</h3><p>Persentase murid hadir di setiap pertemuan</p></div>
-          ${S.kelas.length ? `<select class="select" style="width:auto" data-change="dashKelas">${S.kelas.map((x) => `<option value="${x.id}" ${x.id === S.kelasId ? "selected" : ""}>${esc(x.nama)}</option>`).join("")}</select>` : ""}
+        <div class="card-h"><div class="grow"><h3>Kehadiran per Pertemuan ke-</h3><p>Persentase murid hadir pada pertemuan ke-1, ke-2, dst.</p></div>
+          ${S.kelas.length ? kelasSelect("dashKelas", S.dashKelas) : ""}
         </div>
         ${chart}
       </section>
@@ -425,16 +430,16 @@ function viewDashboard() {
 
     <div class="grid-2b">
       <section class="card glass">
-        <div class="card-h"><div class="grow"><h3>Pertemuan Terbaru</h3></div><button class="btn btn-ghost btn-sm" data-action="go" data-to="rekap">Lihat rekap</button></div>
-        ${recent.length ? `<div class="list">${recent.map((p) => {
-          const rec = S.presByPert.get(p.id) || []; const cc = countStatus(rec);
-          return `<div class="list-item"><div class="num-badge">${p.nomor}</div><div class="grow"><b>${esc(kelasById(p.kelas_id)?.nama || "-")} · Pertemuan ${p.nomor}</b><small>${fmtLong(p.tanggal)}${p.materi ? " · " + esc(p.materi) : ""}</small></div>
-          ${rec.length ? `<span class="pill hadir">${cc.hadir}/${rec.length} hadir</span>` : `<span class="pill muted">Belum diabsen</span>`}</div>`;
-        }).join("")}</div>` : `<div class="empty">${ic("calendar")}<b>Belum ada pertemuan</b>Mulai dari menu Presensi.</div>`}
+        <div class="card-h"><div class="grow"><h3>Presensi Terbaru</h3></div><button class="btn btn-ghost btn-sm" data-action="go" data-to="rekap">Lihat rekap</button></div>
+        ${recent.length ? `<div class="list">${recent.map((r) => {
+          const m = muridById(r.murid_id); if (!m) return "";
+          return `<button class="list-item click" data-action="openPresensi" data-id="${m.id}">${avatar(m)}<div class="grow"><b>${esc(m.nama)} · Pertemuan ${r.nomor}</b><small>${fmtLong(r.tanggal)}${r.materi ? " · " + esc(r.materi) : ""}</small></div>
+          ${r.status ? `<span class="pill ${r.status}"><span class="dot"></span>${STATUS[r.status].label}</span>` : `<span class="pill muted">Belum diabsen</span>`}</button>`;
+        }).join("")}</div>` : `<div class="empty">${ic("calendar")}<b>Belum ada presensi</b>Mulai dari menu Presensi.</div>`}
       </section>
       <section class="card glass">
         <div class="card-h"><div class="grow"><h3>Perlu Perhatian</h3><p>Murid dengan kehadiran di bawah 75%</p></div></div>
-        ${attention.length ? `<div class="list">${attention.map((x) => `<div class="list-item">${avatar(x.m)}<div class="grow"><b>${esc(x.m.nama)}</b><small>${esc(kelasById(x.m.kelas_id)?.nama || "Tanpa kelas")} · ${x.n} pertemuan tercatat</small></div><span class="pill ${x.rate < 50 ? "alpa" : "sakit"}">${x.rate}%</span></div>`).join("")}</div>`
+        ${attention.length ? `<div class="list">${attention.map((x) => `<button class="list-item click" data-action="openPresensi" data-id="${x.m.id}">${avatar(x.m)}<div class="grow"><b>${esc(x.m.nama)}</b><small>${esc(kelasNama(x.m))} · ${x.n} pertemuan tercatat</small></div><span class="pill ${x.rate < 50 ? "alpa" : "sakit"}">${x.rate}%</span></button>`).join("")}</div>`
           : `<div class="empty">${ic("check")}<b>Semua baik</b>Belum ada murid dengan kehadiran rendah.</div>`}
       </section>
     </div>
@@ -444,9 +449,16 @@ document.addEventListener("change", (e) => {
   const el = e.target.closest("[data-change]");
   if (!el || el.closest(".modal-wrap")) return;
   const k = el.dataset.change;
-  if (k === "dashKelas" || k === "rekapKelas") { setKelas(el.value); render(); }
-  if (k === "muridKelas") { S.muridKelas = el.value; renderMuridList(); }
+  S[k] = el.value;
+  if (k === "presKelas" || k === "rekapKelas") pref.set(k, el.value);
+  if (k === "muridKelas") renderMuridList();
+  else if (k === "presKelas") renderPresList();
+  else render();
 });
+actions.openPresensi = (el) => {
+  S.muridId = el.dataset.id; pref.set("murid", S.muridId);
+  if (currentRoute === "presensi") render(); else location.hash = "#presensi";
+};
 
 /* =============================================================
    DATA MURID
@@ -455,16 +467,12 @@ function viewMurid() {
   return `
   <section class="card glass">
     <div class="card-h">
-      <div class="grow"><h3>Daftar Murid</h3><p>Murid yang ditambahkan otomatis muncul di daftar presensi kelasnya.</p></div>
+      <div class="grow"><h3>Daftar Murid</h3><p>Setiap murid punya jumlah & jadwal pertemuannya sendiri.</p></div>
       <button class="btn btn-primary" data-action="addMurid">${ic("plus")}Tambah Murid</button>
     </div>
     <div class="toolbar" style="margin-bottom:14px">
       <label class="search"><span class="sr-only">Cari murid</span>${ic("search")}<input class="input" id="muridQ" placeholder="Cari nama, sekolah, orang tua, atau no. HP…" value="${esc(S.muridQ)}"></label>
-      <select class="select" data-change="muridKelas" aria-label="Filter kelas">
-        <option value="">Semua kelas</option>
-        ${S.kelas.map((k) => `<option value="${k.id}" ${S.muridKelas === k.id ? "selected" : ""}>${esc(k.nama)}</option>`).join("")}
-        <option value="__none" ${S.muridKelas === "__none" ? "selected" : ""}>Tanpa kelas</option>
-      </select>
+      ${kelasSelect("muridKelas", S.muridKelas)}
     </div>
     <div id="muridList"></div>
   </section>`;
@@ -473,16 +481,12 @@ afterRender.murid = () => {
   renderMuridList();
   $("#muridQ").addEventListener("input", (e) => { S.muridQ = e.target.value; renderMuridList(); });
 };
+const matchQ = (m, q) => !q || [m.nama, m.sekolah, m.nama_ortu, m.no_hp, m.alamat, kelasNama(m)].some((v) => String(v || "").toLowerCase().includes(q));
 function renderMuridList() {
-  const q = S.muridQ.trim().toLowerCase();
-  const list = S.murid.filter((m) => {
-    if (S.muridKelas === "__none" && m.kelas_id) return false;
-    if (S.muridKelas && S.muridKelas !== "__none" && m.kelas_id !== S.muridKelas) return false;
-    if (!q) return true;
-    return [m.nama, m.sekolah, m.nama_ortu, m.no_hp, m.alamat].some((v) => String(v || "").toLowerCase().includes(q));
-  });
   const box = $("#muridList");
   if (!box) return;
+  const q = S.muridQ.trim().toLowerCase();
+  const list = muridIn(S.muridKelas).filter((m) => matchQ(m, q));
   if (!S.murid.length) {
     box.innerHTML = `<div class="empty">${ic("users")}<b>Belum ada murid</b>Tambahkan murid pertama Anda.<br><button class="btn btn-primary" data-action="addMurid">${ic("plus")}Tambah Murid</button></div>`;
     return;
@@ -490,17 +494,18 @@ function renderMuridList() {
   if (!list.length) { box.innerHTML = `<div class="empty">${ic("search")}<b>Tidak ditemukan</b>Coba kata kunci lain.</div>`; return; }
   box.innerHTML = `
   <div class="table-wrap"><table class="tbl tbl-cards">
-    <thead><tr><th>Murid</th><th>Kelas</th><th>No. HP</th><th>Orang Tua</th><th>Kehadiran</th><th></th></tr></thead>
+    <thead><tr><th>Murid</th><th>Kelas</th><th>Pertemuan</th><th>No. HP</th><th>Kehadiran</th><th></th></tr></thead>
     <tbody>${list.map((m) => {
-      const r = S.presByMurid.get(m.id) || []; const rate = pct(countStatus(r).hadir, r.length);
+      const st = muridStat(m);
       const wa = m.no_hp ? m.no_hp.replace(/\D/g, "").replace(/^0/, "62") : "";
       return `<tr>
         <td><div class="who">${avatar(m)}<div><b>${esc(m.nama)}</b><small>${m.jenis_kelamin === "L" ? "Laki-laki" : m.jenis_kelamin === "P" ? "Perempuan" : ""}${m.sekolah ? " · " + esc(m.sekolah) : ""}</small></div></div></td>
-        <td data-l="Kelas">${m.kelas_id ? `<span class="pill hadir" style="background:var(--lime-100);color:var(--lime-700)">${esc(kelasById(m.kelas_id)?.nama || "-")}</span>` : `<span class="pill muted">Tanpa kelas</span>`}</td>
+        <td data-l="Kelas">${m.kelas_id ? `<span class="pill" style="background:var(--lime-100);color:var(--lime-700)">${esc(kelasNama(m))}</span>` : `<span class="pill muted">Tanpa kelas</span>`}</td>
+        <td data-l="Pertemuan"><b>${st.n}</b><span class="muted"> / ${st.total}</span></td>
         <td data-l="No. HP" class="${m.no_hp ? "" : "hide-m"}">${m.no_hp ? `<a href="https://wa.me/${esc(wa)}" target="_blank" rel="noopener">${esc(m.no_hp)}</a>` : "-"}</td>
-        <td data-l="Orang tua" class="${m.nama_ortu ? "" : "hide-m"}">${esc(m.nama_ortu || "-")}</td>
-        <td data-l="Kehadiran">${r.length ? pctBar(rate) : `<span class="muted">Belum ada data</span>`}</td>
+        <td data-l="Kehadiran">${st.n ? pctBar(st.rate) : `<span class="muted">Belum ada data</span>`}</td>
         <td><div class="actions">
+          <button class="icon-btn" data-action="openPresensi" data-id="${m.id}" title="Presensi" aria-label="Presensi">${ic("presensi")}</button>
           <button class="icon-btn" data-action="detailMurid" data-id="${m.id}" title="Detail" aria-label="Detail">${ic("eye")}</button>
           <button class="icon-btn" data-action="editMurid" data-id="${m.id}" title="Ubah" aria-label="Ubah">${ic("edit")}</button>
           <button class="icon-btn danger" data-action="delMurid" data-id="${m.id}" title="Hapus" aria-label="Hapus">${ic("trash")}</button>
@@ -511,31 +516,29 @@ function renderMuridList() {
 const pctBar = (r) => `<div class="pct"><span class="track"><i class="${r < 50 ? "low" : r < 75 ? "mid" : ""}" style="width:${r}%"></i></span><b>${r}%</b></div>`;
 
 actions.addMurid = () => muridForm(null);
-actions.editMurid = (el) => muridForm(S.murid.find((m) => m.id === el.dataset.id));
+actions.editMurid = (el) => muridForm(muridById(el.dataset.id));
 actions.delMurid = async (el) => {
-  const m = S.murid.find((x) => x.id === el.dataset.id);
+  const m = muridById(el.dataset.id);
   if (!m) return;
-  if (!(await confirmBox(`Hapus murid <b>${esc(m.nama)}</b>? Seluruh data presensinya juga akan terhapus.`, { ok: "Hapus" }))) return;
+  if (!(await confirmBox(`Hapus murid <b>${esc(m.nama)}</b>? Seluruh data pertemuan & presensinya juga akan terhapus.`, { ok: "Hapus" }))) return;
   await withBusy(null, async () => {
     await DB.remove("murid", m.id);
     await DB.removeFoto(m.foto_url);
     S.murid = S.murid.filter((x) => x.id !== m.id);
-    S.presensi = S.presensi.filter((p) => p.murid_id !== m.id);
+    S.pm = S.pm.filter((r) => r.murid_id !== m.id);
     reindex(); render();
     toast("Murid dihapus");
   });
 };
 actions.detailMurid = (el) => {
-  const m = S.murid.find((x) => x.id === el.dataset.id);
+  const m = muridById(el.dataset.id);
   if (!m) return;
-  const rec = S.presByMurid.get(m.id) || [];
-  const c = countStatus(rec);
-  const hist = rec.map((r) => ({ r, p: S.pertemuan.find((p) => p.id === r.pertemuan_id) })).filter((x) => x.p)
-    .sort((a, b) => b.p.tanggal.localeCompare(a.p.tanggal));
+  const st = muridStat(m);
+  const hist = [...pmOf(m.id)].sort((a, b) => b.nomor - a.nomor);
   const md = modal({
     title: "Detail Murid", wide: true,
     body: `
-      <div class="detail-top">${avatar(m)}<div><h4>${esc(m.nama)}</h4><span class="muted">${esc(kelasById(m.kelas_id)?.nama || "Tanpa kelas")}</span></div></div>
+      <div class="detail-top">${avatar(m)}<div><h4>${esc(m.nama)}</h4><span class="muted">${esc(kelasNama(m))} · ${st.total} pertemuan</span></div></div>
       <dl class="dl">
         <dt>Jenis kelamin</dt><dd>${m.jenis_kelamin === "L" ? "Laki-laki" : m.jenis_kelamin === "P" ? "Perempuan" : "-"}</dd>
         <dt>Tanggal lahir</dt><dd>${m.tanggal_lahir ? fmtD(m.tanggal_lahir) : "-"}</dd>
@@ -544,18 +547,27 @@ actions.detailMurid = (el) => {
         <dt>Orang tua/wali</dt><dd>${esc(m.nama_ortu || "-")}</dd>
         <dt>Alamat</dt><dd>${esc(m.alamat || "-")}</dd>
       </dl>
-      <div class="mini-stats">${STATUS_KEYS.map((s) => `<div class="pill ${s}" style="display:block;border-radius:12px"><b>${c[s]}</b><span>${STATUS[s].label}</span></div>`).join("")}</div>
-      <div class="kv"><span>Persentase kehadiran</span>${pctBar(pct(c.hadir, rec.length))}</div>
-      <h4 class="mt" style="font-size:14px;margin-bottom:8px">Riwayat presensi</h4>
-      ${hist.length ? `<div class="list">${hist.map(({ r, p }) => `<div class="list-item"><div class="num-badge" style="width:34px;height:34px;font-size:13px">${p.nomor}</div><div class="grow"><b>Pertemuan ${p.nomor}</b><small>${fmtLong(p.tanggal)}${r.keterangan ? " · " + esc(r.keterangan) : ""}</small></div><span class="pill ${r.status}"><span class="dot"></span>${STATUS[r.status].label}</span></div>`).join("")}</div>` : `<p class="muted">Belum ada riwayat presensi.</p>`}`,
-    foot: `<button class="btn btn-ghost" data-close>Tutup</button><button class="btn btn-primary" data-edit>${ic("edit")}Ubah data</button>`,
+      <div class="mini-stats">${STATUS_KEYS.map((s) => `<div class="pill ${s}" style="display:block;border-radius:12px"><b>${st.c[s]}</b><span>${STATUS[s].label}</span></div>`).join("")}</div>
+      <div class="kv"><span>Kehadiran (${st.n}/${st.total} pertemuan tercatat)</span>${pctBar(st.rate)}</div>
+      <h4 class="mt" style="font-size:14px;margin-bottom:8px">Riwayat pertemuan</h4>
+      ${hist.length ? `<div class="list">${hist.map((r) => histItem(r, false)).join("")}</div>` : `<p class="muted">Belum ada pertemuan.</p>`}`,
+    foot: `<button class="btn btn-ghost" data-edit>${ic("edit")}Ubah data</button><button class="btn btn-primary" data-pres>${ic("presensi")}Buka presensi</button>`,
   });
   $("[data-edit]", md).onclick = () => { md.close(); muridForm(m); };
+  $("[data-pres]", md).onclick = () => { md.close(); actions.openPresensi({ dataset: { id: m.id } }); };
 };
+const histItem = (r, clickable = true) => `
+  <${clickable ? `button class="list-item click" data-action="pickPm" data-n="${r.nomor}"` : `div class="list-item"`}>
+    <div class="num-badge" style="width:36px;height:36px;font-size:14px">${r.nomor}</div>
+    <div class="grow"><b>Pertemuan ${r.nomor} · ${fmtLong(r.tanggal)}</b><small>${[r.materi, r.keterangan].filter(Boolean).map(esc).join(" · ") || "&nbsp;"}</small></div>
+    ${r.status ? `<span class="pill ${r.status}"><span class="dot"></span>${STATUS[r.status].label}</span>` : `<span class="pill muted">Belum diabsen</span>`}
+  </${clickable ? "button" : "div"}>`;
 
 function muridForm(m) {
   const isNew = !m;
-  m = m || { kelas_id: S.muridKelas && S.muridKelas !== "__none" ? S.muridKelas : S.kelasId };
+  const lastKelas = kelasById(S.muridKelas) || kelasById(S.presKelas);
+  m = m || { kelas_id: lastKelas?.id || null, jumlah_pertemuan: Number(pref.get("jml", DEFAULT_PERTEMUAN)) || DEFAULT_PERTEMUAN };
+  const minJml = isNew ? 1 : Math.max(1, maxNomor(m.id));
   let fotoBlob = null, fotoRemoved = false;
   const md = modal({
     title: isNew ? "Tambah Murid" : "Ubah Data Murid", wide: true,
@@ -575,17 +587,20 @@ function muridForm(m) {
           value="${esc(kelasById(m.kelas_id)?.nama || "")}" placeholder="Ketik kelas, cth. Kelas 4 SD">
         <datalist id="kelasOpts">${S.kelas.map((k) => `<option value="${esc(k.nama)}"></option>`).join("")}</datalist>
         <small>Pilih yang sudah ada atau ketik nama baru — kelas baru dibuat otomatis.</small></label>
+      <label class="field"><span>Jumlah pertemuan *</span>
+        <input class="input" type="number" name="jumlah_pertemuan" required min="${minJml}" max="100" value="${jumlahOf(m.id ? m : { ...m, id: "" })}">
+        <small>${isNew ? "Banyaknya pertemuan untuk murid ini (cth. paket 8× atau 12×)." : `Minimal ${minJml} karena pertemuan ke-${minJml} sudah terisi.`}</small></label>
       <label class="field"><span>Jenis kelamin</span><select class="select" name="jenis_kelamin">
         <option value="">—</option><option value="L" ${m.jenis_kelamin === "L" ? "selected" : ""}>Laki-laki</option><option value="P" ${m.jenis_kelamin === "P" ? "selected" : ""}>Perempuan</option></select></label>
       <label class="field"><span>Tanggal lahir</span><input class="input" type="date" name="tanggal_lahir" value="${esc(m.tanggal_lahir || "")}"></label>
       <label class="field"><span>Asal sekolah / kelas sekolah</span><input class="input" name="sekolah" maxlength="100" value="${esc(m.sekolah || "")}" placeholder="cth. SDN Susukan 1 · Kelas 4"></label>
       <label class="field"><span>No. HP / WhatsApp</span><input class="input" name="no_hp" inputmode="tel" maxlength="20" value="${esc(m.no_hp || "")}" placeholder="08xxxxxxxxxx"></label>
-      <label class="field"><span>Nama orang tua / wali</span><input class="input" name="nama_ortu" maxlength="100" value="${esc(m.nama_ortu || "")}"></label>
+      <label class="field full"><span>Nama orang tua / wali</span><input class="input" name="nama_ortu" maxlength="100" value="${esc(m.nama_ortu || "")}"></label>
       <label class="field full"><span>Alamat</span><textarea class="textarea" name="alamat" maxlength="300">${esc(m.alamat || "")}</textarea></label>
     </form>`,
     foot: `<button class="btn btn-ghost" data-close>Batal</button><button class="btn btn-primary" data-save>${ic("check")}Simpan</button>`,
   });
-  const f = $("#muridForm", md), file = $("input[type=file]", md), ph = $(".ph", md), rm = $("[data-rmfoto]", md);
+  const f = $("#muridForm", md), file = $("input[name=foto]", md), ph = $(".ph", md), rm = $("[data-rmfoto]", md);
   const camInput = $("[data-caminput]", md);
   const setFoto = (blob) => {
     fotoBlob = blob;
@@ -614,19 +629,21 @@ function muridForm(m) {
       const v = String(fd.get(k) || "").trim();
       row[k] = v || null;
     }
-    const kelasNama = String(fd.get("kelas_nama") || "").trim().replace(/\s+/g, " ");
+    row.jumlah_pertemuan = Number(fd.get("jumlah_pertemuan"));
+    const namaKelas = String(fd.get("kelas_nama") || "").trim().replace(/\s+/g, " ");
     withBusy(e.currentTarget, async () => {
-      const kelasBaru = await kelasByNama(kelasNama);
-      row.kelas_id = kelasBaru.k.id;
+      const kb = await kelasByNama(namaKelas);
+      row.kelas_id = kb.k.id;
       if (fotoBlob) row.foto_url = await DB.uploadFoto(fotoBlob);
       else if (fotoRemoved) row.foto_url = null;
       if ((fotoBlob || fotoRemoved) && m.foto_url) await DB.removeFoto(m.foto_url);
-      if (isNew) S.murid.push(await DB.insert("murid", row));
-      else Object.assign(S.murid.find((x) => x.id === m.id), await DB.update("murid", m.id, row));
-      setKelas(row.kelas_id);
+      let saved;
+      if (isNew) { saved = await DB.insert("murid", row); S.murid.push(saved); S.muridId = saved.id; pref.set("murid", saved.id); }
+      else { saved = await DB.update("murid", m.id, row); Object.assign(muridById(m.id), saved); }
+      pref.set("jml", row.jumlah_pertemuan);
       reindex(); md.close(); render();
-      toast(isNew ? `${row.nama} ditambahkan ke ${kelasBaru.k.nama} & otomatis masuk daftar presensi` : "Data murid diperbarui");
-      if (kelasBaru.created) toast(`Kelas baru "${kelasBaru.k.nama}" dibuat (12 pertemuan, bisa diubah di Pengaturan)`);
+      toast(isNew ? `${row.nama} ditambahkan ke ${kb.k.nama} · ${row.jumlah_pertemuan} pertemuan` : "Data murid diperbarui");
+      if (kb.created) toast(`Kelas baru "${kb.k.nama}" dibuat`);
     });
   };
 }
@@ -635,71 +652,97 @@ function muridForm(m) {
 async function kelasByNama(nama) {
   const found = S.kelas.find((k) => k.nama.trim().toLowerCase() === nama.toLowerCase());
   if (found) return { k: found, created: false };
-  const k = await DB.insert("kelas", { nama, jumlah_pertemuan: 12, keterangan: null });
+  const k = await DB.insert("kelas", { nama, keterangan: null });
   S.kelas.push(k);
   return { k, created: true };
 }
 
 /* =============================================================
-   PRESENSI
+   PRESENSI — per murid
    ============================================================= */
-function pertState(k, n) {
-  const p = pertAt(k.id, n);
-  if (!p) return { p: null, cls: "", rec: [] };
-  const rec = S.presByPert.get(p.id) || [];
-  const ids = new Set(muridOf(k.id).map((m) => m.id));
-  const filled = rec.filter((r) => ids.has(r.murid_id)).length;
-  const cls = !rec.length ? "scheduled" : filled >= ids.size ? "done" : "partial";
-  return { p, cls, rec };
-}
 function viewPresensi() {
-  if (!S.kelas.length)
-    return `<section class="card glass"><div class="empty">${ic("layers")}<b>Belum ada kelas</b>Tambahkan murid dan tuliskan kelasnya — kelas otomatis muncul di sini.<br><button class="btn btn-primary" data-action="addMurid">${ic("plus")}Tambah Murid</button></div></section>`;
-  const k = curKelas();
-  const sel = S.pertemuan.find((p) => p.id === S.selPertId && p.kelas_id === k.id);
-  const nums = [];
-  for (let n = 1; n <= k.jumlah_pertemuan; n++) {
-    const { p, cls } = pertState(k, n);
-    nums.push(`<button class="pnum ${cls} ${sel && p && sel.id === p.id ? "active" : ""}" data-action="pickPert" data-n="${n}" aria-label="Pertemuan ${n}">
-      ${cls === "done" ? `<span class="flag">${ic("check")}</span>` : cls === "partial" ? `<span class="flag">${ic("alert")}</span>` : ""}
-      <span class="n">${n}</span><span class="d">${p ? fmtShort(p.tanggal) : "Atur tanggal"}</span></button>`);
-  }
+  if (!S.murid.length)
+    return `<section class="card glass"><div class="empty">${ic("users")}<b>Belum ada murid</b>Tambahkan murid terlebih dahulu — setiap murid punya pertemuannya sendiri.<br><button class="btn btn-primary" data-action="addMurid">${ic("plus")}Tambah Murid</button></div></section>`;
+  if (!muridById(S.muridId)) S.muridId = (muridIn(S.presKelas)[0] || S.murid[0]).id;
   return `
-  <div class="stack">
-    <section class="card glass">
-      <div class="card-h">
-        <div class="grow"><h3>Tabel Presensi · ${esc(k.nama)}</h3><p>Klik nomor pertemuan → pilih tanggal di kalender → isi kehadiran murid.</p></div>
-        ${S.kelas.length > 1 ? `<div class="kelas-tabs">${S.kelas.map((x) => `<button class="chip ${x.id === k.id ? "active" : ""}" data-action="pickKelas" data-id="${x.id}">${esc(x.nama)}</button>`).join("")}</div>` : ""}
+  <div class="pres-layout">
+    <section class="card glass pres-side">
+      <div class="card-h" style="margin-bottom:12px"><div class="grow"><h3>Pilih Murid</h3><p>Klik nama murid untuk melihat pertemuannya.</p></div></div>
+      <div style="display:grid;gap:8px">
+        <label class="search"><span class="sr-only">Cari murid</span>${ic("search")}<input class="input" id="presQ" placeholder="Cari murid…" value="${esc(S.presQ)}"></label>
+        ${S.kelas.length > 1 || S.murid.some((m) => !m.kelas_id) ? kelasSelect("presKelas", S.presKelas, true) : ""}
       </div>
-      <div class="pgrid">${nums.join("")}</div>
-      <div class="plegend mt"><span><i></i>Belum dijadwalkan</span><span><i class="s"></i>Tanggal diatur</span><span><i class="p"></i>Sebagian terisi</span><span><i class="d"></i>Lengkap</span></div>
+      <div class="mlist" id="presList"></div>
     </section>
-    <section class="card glass" id="attPanel">${sel ? attPanel(k, sel) : `<div class="empty">${ic("presensi")}<b>Pilih pertemuan</b>Klik salah satu nomor pertemuan di atas untuk mulai mengabsen.</div>`}</section>
+    <section class="card glass" id="presPanel">${presPanel()}</section>
   </div>`;
 }
-actions.pickKelas = (el) => {
-  if (S.dirty && !confirm("Perubahan presensi belum disimpan. Pindah kelas?")) return;
-  setKelas(el.dataset.id); S.selPertId = null; S.dirty = false; render();
+afterRender.presensi = () => {
+  renderPresList();
+  $("#presQ").addEventListener("input", (e) => { S.presQ = e.target.value; renderPresList(); });
 };
-actions.pickPert = (el) => {
-  const k = curKelas(), n = Number(el.dataset.n);
-  if (S.dirty && S.selPertId !== pertAt(k.id, n)?.id && !confirm("Perubahan presensi belum disimpan. Buka pertemuan lain?")) return;
-  dateModal(k, n);
+function renderPresList() {
+  const box = $("#presList");
+  if (!box) return;
+  const q = S.presQ.trim().toLowerCase();
+  const list = muridIn(S.presKelas).filter((m) => matchQ(m, q));
+  box.innerHTML = list.length ? list.map((m) => {
+    const st = muridStat(m);
+    return `<button class="mitem ${m.id === S.muridId ? "active" : ""}" data-action="pickMurid" data-id="${m.id}">
+      ${avatar(m)}<span class="grow"><b>${esc(m.nama)}</b><small>${esc(kelasNama(m))}</small></span>
+      <span class="prog" title="${st.n} dari ${st.total} pertemuan tercatat">${st.n}/${st.total}</span></button>`;
+  }).join("") : `<p class="muted" style="text-align:center;font-size:13px">Tidak ada murid.</p>`;
+}
+actions.pickMurid = (el) => {
+  S.muridId = el.dataset.id; pref.set("murid", S.muridId);
+  $$("#presList .mitem").forEach((b) => b.classList.toggle("active", b.dataset.id === S.muridId));
+  $("#presPanel").innerHTML = presPanel();
+  if (window.innerWidth <= 1000) $("#presPanel").scrollIntoView({ behavior: "smooth", block: "start" });
 };
+function presPanel() {
+  const m = muridById(S.muridId);
+  if (!m) return `<div class="empty">${ic("users")}<b>Pilih murid</b></div>`;
+  const st = muridStat(m);
+  const tiles = [];
+  let nextMarked = false;
+  for (let n = 1; n <= st.total; n++) {
+    const r = pmAt(m.id, n);
+    let cls = !r ? "" : r.status ? "st-" + r.status : "scheduled";
+    if (!r && !nextMarked) { cls = "next"; nextMarked = true; }
+    tiles.push(`<button class="pnum ${cls}" data-action="pickPm" data-n="${n}" aria-label="Pertemuan ${n}${r ? ", " + fmtLong(r.tanggal) : ""}${r?.status ? ", " + STATUS[r.status].label : ""}">
+      <span class="n">${n}</span><span class="d">${r ? fmtShort(r.tanggal) : "Atur"}</span>${r ? `<span class="st">${r.status ? STATUS[r.status].label : "Belum absen"}</span>` : ""}</button>`);
+  }
+  const hist = [...pmOf(m.id)].sort((a, b) => b.nomor - a.nomor);
+  return `
+  <div class="att-head">
+    ${avatar(m)}
+    <div class="grow"><h3>${esc(m.nama)}</h3><p>${ic("layers")}${esc(kelasNama(m))} · ${st.n} dari ${st.total} pertemuan tercatat</p></div>
+    <button class="btn btn-ghost btn-sm" data-action="editMurid" data-id="${m.id}">${ic("edit")}Ubah murid</button>
+  </div>
+  <div class="att-sum">
+    ${STATUS_KEYS.map((s) => `<span class="pill ${s}"><span class="dot"></span>${STATUS[s].label} ${st.c[s]}</span>`).join("")}
+    <span class="grow"></span>${st.n ? pctBar(st.rate) : ""}
+  </div>
+  <p class="muted" style="font-size:13px;margin:0 0 12px">Klik nomor pertemuan → pilih tanggal di kalender → pilih status kehadiran → simpan.</p>
+  <div class="pgrid">${tiles.join("")}</div>
+  <div class="plegend mt"><span><i></i>Belum diatur</span><span><i class="s"></i>Tanggal diatur</span>${STATUS_KEYS.map((s) => `<span><i class="st-${s}"></i>${STATUS[s].label}</span>`).join("")}</div>
+  <h4 style="font-size:15px;margin:22px 0 10px">Riwayat pertemuan</h4>
+  ${hist.length ? `<div class="list hist">${hist.map((r) => histItem(r)).join("")}</div>` : `<p class="muted" style="font-size:13.5px">Belum ada pertemuan. Mulai dengan mengklik nomor 1.</p>`}`;
+}
+actions.pickPm = (el) => { const m = muridById(S.muridId); if (m) pmModal(m, Number(el.dataset.n)); };
+function refreshPres() {
+  if (currentRoute !== "presensi") return render();
+  $("#presPanel").innerHTML = presPanel();
+  renderPresList();
+}
 
-/* ---- Popup kalender ---- */
-function dateModal(k, n) {
-  const p = pertAt(k.id, n);
+/* ---- Kalender (dipakai di popup pertemuan) ---- */
+function mountCalendar(root, initISO, used) {
   const today = new Date(); today.setHours(0, 0, 0, 0);
-  let sel = p ? parseD(p.tanggal) : today;
+  let sel = initISO ? parseD(initISO) : new Date(today);
   let vy = sel.getFullYear(), vm = sel.getMonth();
-  const used = new Map(pertOf(k.id).filter((x) => x.nomor !== n).map((x) => [x.tanggal, x.nomor]));
   const yNow = today.getFullYear();
-
-  const md = modal({
-    title: `Atur Pertemuan ${n}`,
-    body: `
-    <p class="muted" style="margin:0 0 12px;font-size:13.5px">${esc(k.nama)} · pilih tanggal, bulan, dan tahun presensi.</p>
+  root.innerHTML = `
     <div class="cal">
       <div class="cal-h">
         <button type="button" class="icon-btn" data-nav="-1" aria-label="Bulan sebelumnya">${ic("chevL")}</button>
@@ -710,239 +753,153 @@ function dateModal(k, n) {
       <div class="cal-w">${["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"].map((d) => `<span>${d}</span>`).join("")}</div>
       <div class="cal-d"></div>
       <div class="cal-quick"><button type="button" class="btn btn-ghost btn-sm" data-today>Hari ini</button></div>
-      <div class="cal-sel">${ic("calendar")}<span>Tanggal presensi: <b id="calText"></b></span></div>
-      <div class="cal-warn muted" style="font-size:12.5px;margin-top:8px"></div>
-    </div>
-    <label class="field mt"><span>Materi / catatan pertemuan (opsional)</span><input class="input" id="materi" maxlength="150" value="${esc(p?.materi || "")}" placeholder="cth. Matematika — Pecahan"></label>`,
-    foot: `${p ? `<button class="btn btn-danger btn-sm left" data-del>${ic("trash")}Reset</button>` : ""}
-      <button class="btn btn-ghost" data-close>Batal</button>
-      <button class="btn btn-primary" data-save>${ic("check")}Simpan &amp; Buka Presensi</button>`,
-  });
-  const selM = $(".select.m", md), selY = $(".select.y", md), grid = $(".cal-d", md);
-  const years = []; for (let y = Math.min(yNow - 3, sel.getFullYear()); y <= Math.max(yNow + 3, sel.getFullYear()); y++) years.push(y);
-  selY.innerHTML = years.map((y) => `<option value="${y}">${y}</option>`).join("");
-
+      <div class="cal-sel">${ic("calendar")}<span>Tanggal: <b class="cal-text"></b></span></div>
+      <div class="cal-warn" style="font-size:12.5px;margin-top:8px;color:#9a6a00"></div>
+    </div>`;
+  const selM = $(".select.m", root), selY = $(".select.y", root), grid = $(".cal-d", root);
+  const years = [];
+  const fillYears = () => {
+    for (let y = Math.min(yNow - 3, vy); y <= Math.max(yNow + 3, vy); y++) if (!years.includes(y)) years.push(y);
+    years.sort((a, b) => a - b);
+    selY.innerHTML = years.map((y) => `<option value="${y}">${y}</option>`).join("");
+  };
   function draw() {
+    if (!years.includes(vy)) fillYears();
     selM.value = vm; selY.value = vy;
     const first = new Date(vy, vm, 1), off = (first.getDay() + 6) % 7, days = new Date(vy, vm + 1, 0).getDate();
     const cells = [];
-    for (let i = 0; i < off; i++) {
-      const d = new Date(vy, vm, i - off + 1);
-      cells.push(`<button type="button" class="out" data-d="${toISO(d)}">${d.getDate()}</button>`);
-    }
+    for (let i = 0; i < off; i++) { const d = new Date(vy, vm, i - off + 1); cells.push(`<button type="button" class="out" data-d="${toISO(d)}">${d.getDate()}</button>`); }
     for (let d = 1; d <= days; d++) {
       const dt = new Date(vy, vm, d), iso = toISO(dt);
       const cls = [dt.getDay() === 0 ? "sun" : "", +dt === +today ? "today" : "", +dt === +sel ? "sel" : "", used.has(iso) ? "used" : ""].join(" ");
       cells.push(`<button type="button" class="${cls}" data-d="${iso}" ${used.has(iso) ? `title="Sudah dipakai pertemuan ${used.get(iso)}"` : ""}>${d}</button>`);
     }
-    while (cells.length % 7) {
-      const d = new Date(vy, vm + 1, cells.length - off - days + 1);
-      cells.push(`<button type="button" class="out" data-d="${toISO(d)}">${d.getDate()}</button>`);
-    }
+    while (cells.length % 7) { const d = new Date(vy, vm + 1, cells.length - off - days + 1); cells.push(`<button type="button" class="out" data-d="${toISO(d)}">${d.getDate()}</button>`); }
     grid.innerHTML = cells.join("");
-    $("#calText", md).textContent = fmtLong(toISO(sel));
+    $(".cal-text", root).textContent = fmtLong(toISO(sel));
     const u = used.get(toISO(sel));
-    $(".cal-warn", md).innerHTML = u ? `⚠ Tanggal ini sudah dipakai oleh pertemuan ${u}.` : "";
+    $(".cal-warn", root).textContent = u ? `⚠ Tanggal ini sudah dipakai pertemuan ${u} murid ini.` : "";
   }
-  draw();
-  grid.onclick = (e) => {
-    const b = e.target.closest("[data-d]"); if (!b) return;
-    sel = parseD(b.dataset.d); vy = sel.getFullYear(); vm = sel.getMonth();
-    if (!years.includes(vy)) { years.push(vy); years.sort(); selY.innerHTML = years.map((y) => `<option value="${y}">${y}</option>`).join(""); }
-    draw();
-  };
-  $$("[data-nav]", md).forEach((b) => (b.onclick = () => {
-    vm += Number(b.dataset.nav);
-    if (vm < 0) { vm = 11; vy--; } if (vm > 11) { vm = 0; vy++; }
-    if (!years.includes(vy)) { years.push(vy); years.sort(); selY.innerHTML = years.map((y) => `<option value="${y}">${y}</option>`).join(""); }
-    draw();
-  }));
+  fillYears(); draw();
+  grid.onclick = (e) => { const b = e.target.closest("[data-d]"); if (!b) return; sel = parseD(b.dataset.d); vy = sel.getFullYear(); vm = sel.getMonth(); draw(); };
+  $$("[data-nav]", root).forEach((b) => (b.onclick = () => { vm += Number(b.dataset.nav); if (vm < 0) { vm = 11; vy--; } if (vm > 11) { vm = 0; vy++; } draw(); }));
   selM.onchange = () => { vm = Number(selM.value); draw(); };
   selY.onchange = () => { vy = Number(selY.value); draw(); };
-  $("[data-today]", md).onclick = () => { sel = new Date(today); vy = sel.getFullYear(); vm = sel.getMonth(); draw(); };
+  $("[data-today]", root).onclick = () => { sel = new Date(today); vy = sel.getFullYear(); vm = sel.getMonth(); draw(); };
+  return { get: () => toISO(sel) };
+}
 
+/* ---- Popup: atur tanggal + status satu pertemuan milik satu murid ---- */
+function pmModal(m, n) {
+  const r = pmAt(m.id, n);
+  let status = r?.status || null;
+  const used = new Map(pmOf(m.id).filter((x) => x.nomor !== n).map((x) => [x.tanggal, x.nomor]));
+  const md = modal({
+    title: `Pertemuan ${n} · ${esc(m.nama)}`, wide: true,
+    body: `<div class="pm-grid">
+      <div data-cal></div>
+      <div>
+      <div class="field"><span style="font-size:13px;font-weight:600;color:var(--ink-2)">Status kehadiran</span>
+        <div class="seg seg-full" role="radiogroup" aria-label="Status kehadiran">${STATUS_KEYS.map((s) =>
+          `<button type="button" class="${s} ${status === s ? "on" : ""}" data-st="${s}" role="radio" aria-checked="${status === s}">${STATUS[s].label}</button>`).join("")}</div>
+        <small class="muted">Boleh dikosongkan dulu bila hanya ingin mengatur tanggal.</small></div>
+      <label class="field mt"><span>Materi (opsional)</span><input class="input" data-materi maxlength="150" value="${esc(r?.materi || "")}" placeholder="cth. Matematika — Pecahan"></label>
+      <label class="field mt"><span>Keterangan (opsional)</span><input class="input" data-ket maxlength="150" value="${esc(r?.keterangan || "")}" placeholder="cth. izin acara keluarga"></label>
+      </div></div>`,
+    foot: `${r ? `<button class="btn btn-danger btn-sm left" data-del>${ic("trash")}Reset</button>` : ""}
+      <button class="btn btn-ghost" data-close>Batal</button>
+      <button class="btn btn-primary" data-save>${ic("check")}Simpan</button>`,
+  });
+  const cal = mountCalendar($("[data-cal]", md), r?.tanggal, used);
+  $$(".seg button", md).forEach((b) => (b.onclick = () => {
+    status = status === b.dataset.st ? null : b.dataset.st; // klik lagi = batal pilih
+    $$(".seg button", md).forEach((x) => { const on = x.dataset.st === status; x.classList.toggle("on", on); x.setAttribute("aria-checked", on); });
+  }));
   $("[data-save]", md).onclick = (e) => withBusy(e.currentTarget, async () => {
-    const row = { kelas_id: k.id, nomor: n, tanggal: toISO(sel), materi: $("#materi", md).value.trim() || null };
-    const [saved] = await DB.upsert("pertemuan", [row], ["kelas_id", "nomor"]);
-    const i = S.pertemuan.findIndex((x) => x.id === saved.id);
-    if (i >= 0) S.pertemuan[i] = saved; else S.pertemuan.push(saved);
-    reindex();
-    openAttendance(saved);
-    md.close();
-    toast(`Pertemuan ${n}: ${fmtLong(row.tanggal)}`);
+    const row = {
+      murid_id: m.id, nomor: n, tanggal: cal.get(), status,
+      materi: $("[data-materi]", md).value.trim() || null,
+      keterangan: $("[data-ket]", md).value.trim() || null,
+      updated_at: new Date().toISOString(),
+    };
+    const [saved] = await DB.upsert("pertemuan_murid", [row], ["murid_id", "nomor"]);
+    const i = S.pm.findIndex((x) => x.id === saved.id);
+    if (i >= 0) S.pm[i] = saved; else S.pm.push(saved);
+    reindex(); md.close(); refreshPres();
+    toast(`${m.nama} · Pertemuan ${n}: ${status ? STATUS[status].label : "tanggal diatur"} (${fmtD(row.tanggal)})`);
   });
   $("[data-del]", md)?.addEventListener("click", async () => {
-    if (!(await confirmBox(`Reset pertemuan ${n}? Tanggal dan seluruh data presensi pertemuan ini akan dihapus.`, { ok: "Reset" }))) return;
+    if (!(await confirmBox(`Reset pertemuan ${n} milik <b>${esc(m.nama)}</b>? Tanggal dan status pertemuan ini akan dihapus.`, { ok: "Reset" }))) return;
     await withBusy(null, async () => {
-      await DB.remove("pertemuan", p.id);
-      S.pertemuan = S.pertemuan.filter((x) => x.id !== p.id);
-      S.presensi = S.presensi.filter((x) => x.pertemuan_id !== p.id);
-      if (S.selPertId === p.id) { S.selPertId = null; S.dirty = false; }
-      reindex(); md.close(); render(); toast(`Pertemuan ${n} direset`);
+      await DB.remove("pertemuan_murid", r.id);
+      S.pm = S.pm.filter((x) => x.id !== r.id);
+      reindex(); md.close(); refreshPres();
+      toast(`Pertemuan ${n} direset`);
     });
   });
 }
 
-/* ---- Panel daftar murid untuk diabsen ---- */
-function openAttendance(p) {
-  const keepDraft = S.dirty && S.selPertId === p.id; // hanya ubah tanggal, jangan buang isian
-  S.selPertId = p.id;
-  if (!keepDraft) {
-    S.draft = {};
-    for (const r of S.presByPert.get(p.id) || []) S.draft[r.murid_id] = { status: r.status, keterangan: r.keterangan || "" };
-    S.dirty = false;
-  }
-  render();
-  setTimeout(() => $("#attPanel")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
-}
-function attPanel(k, p) {
-  const list = muridOf(k.id);
-  return `
-  <div class="att-head">
-    <div class="big">${p.nomor}</div>
-    <div class="grow"><h3>Pertemuan ${p.nomor} · ${esc(k.nama)}</h3>
-      <p>${ic("calendar")}${fmtLong(p.tanggal)}${p.materi ? ` · ${ic("book")}${esc(p.materi)}` : ""}</p></div>
-    <button class="btn btn-ghost btn-sm" data-action="pickPert" data-n="${p.nomor}">${ic("edit")}Ubah tanggal</button>
-  </div>
-  ${list.length ? `
-  <div class="att-sum">
-    <div id="attSum" style="display:flex;gap:8px;flex-wrap:wrap"></div>
-    <span class="grow"></span>
-    <button class="btn btn-ghost btn-sm" data-action="allHadir">${ic("check")}Tandai semua hadir</button>
-  </div>
-  <div class="att-list">${list.map((m, i) => {
-    const d = S.draft[m.id] || {};
-    return `<div class="att-row ${d.status ? "" : "unset"}" data-mid="${m.id}">
-      <span class="no">${i + 1}</span>${avatar(m)}
-      <div class="nm"><b>${esc(m.nama)}</b><small>${esc(m.sekolah || "")}</small></div>
-      <div class="seg" role="radiogroup" aria-label="Status ${esc(m.nama)}">${STATUS_KEYS.map((s) =>
-        `<button type="button" class="${s} ${d.status === s ? "on" : ""}" data-action="setSt" data-st="${s}" role="radio" aria-checked="${d.status === s}">${STATUS[s].label}</button>`).join("")}</div>
-      <input class="input ket" data-ket placeholder="Keterangan (opsional)" maxlength="120" value="${esc(d.keterangan || "")}">
-    </div>`;
-  }).join("")}</div>
-  <div class="savebar glass" id="saveBar">
-    <div class="grow" id="saveInfo"></div>
-    <button class="btn btn-primary" data-action="saveAtt">${ic("check")}Simpan Presensi</button>
-  </div>` : `<div class="empty">${ic("users")}<b>Belum ada murid di ${esc(k.nama)}</b>Tambahkan murid — mereka otomatis muncul di sini.<br><button class="btn btn-primary" data-action="addMurid">${ic("plus")}Tambah Murid</button></div>`}`;
-}
-function updateAttSummary() {
-  const k = curKelas(); if (!k) return;
-  const list = muridOf(k.id);
-  const c = countStatus(list.map((m) => S.draft[m.id] || {}));
-  const filled = list.filter((m) => S.draft[m.id]?.status).length;
-  const sum = $("#attSum");
-  if (sum) sum.innerHTML = STATUS_KEYS.map((s) => `<span class="pill ${s}"><span class="dot"></span>${STATUS[s].label} ${c[s]}</span>`).join("") + (filled < list.length ? `<span class="pill muted">Belum diisi ${list.length - filled}</span>` : "");
-  const info = $("#saveInfo");
-  if (info) info.innerHTML = S.dirty ? `<b>Ada perubahan belum disimpan</b> · ${filled}/${list.length} murid terisi` : `${filled}/${list.length} murid terisi${filled ? " · tersimpan" : ""}`;
-  $("#saveBar")?.classList.toggle("dirty", S.dirty);
-}
-afterRender.presensi = () => {
-  updateAttSummary();
-  $$(".att-row [data-ket]").forEach((inp) => inp.addEventListener("input", () => {
-    const id = inp.closest(".att-row").dataset.mid;
-    S.draft[id] = { ...(S.draft[id] || {}), keterangan: inp.value };
-    S.dirty = true; updateAttSummary();
-  }));
-};
-actions.setSt = (el) => {
-  const row = el.closest(".att-row"), id = row.dataset.mid, st = el.dataset.st;
-  S.draft[id] = { ...(S.draft[id] || {}), status: st };
-  $$(".seg button", row).forEach((b) => { const on = b.dataset.st === st; b.classList.toggle("on", on); b.setAttribute("aria-checked", on); });
-  row.classList.remove("unset");
-  S.dirty = true; updateAttSummary();
-};
-actions.allHadir = () => {
-  $$(".att-row").forEach((row) => {
-    const id = row.dataset.mid;
-    S.draft[id] = { ...(S.draft[id] || {}), status: "hadir" };
-    $$(".seg button", row).forEach((b) => { const on = b.dataset.st === "hadir"; b.classList.toggle("on", on); b.setAttribute("aria-checked", on); });
-    row.classList.remove("unset");
-  });
-  S.dirty = true; updateAttSummary();
-};
-actions.saveAtt = (el) => {
-  const k = curKelas(), pid = S.selPertId;
-  const list = muridOf(k.id);
-  const rows = list.filter((m) => S.draft[m.id]?.status).map((m) => ({
-    pertemuan_id: pid, murid_id: m.id, status: S.draft[m.id].status,
-    keterangan: (S.draft[m.id].keterangan || "").trim() || null, updated_at: new Date().toISOString(),
-  }));
-  if (!rows.length) { toast("Pilih status minimal satu murid", "err"); return; }
-  withBusy(el, async () => {
-    const saved = await DB.upsert("presensi", rows, ["pertemuan_id", "murid_id"]);
-    for (const r of saved) {
-      const i = S.presensi.findIndex((x) => x.pertemuan_id === r.pertemuan_id && x.murid_id === r.murid_id);
-      if (i >= 0) S.presensi[i] = r; else S.presensi.push(r);
-    }
-    reindex();
-    S.dirty = false;
-    const left = list.length - rows.length;
-    render();
-    toast(left ? `Presensi tersimpan · ${left} murid belum diisi` : "Presensi tersimpan");
-  });
-};
-
 /* =============================================================
    REKAP
    ============================================================= */
+function rekapData() {
+  const list = muridIn(S.rekapKelas);
+  const maxN = Math.max(0, ...list.map(jumlahOf));
+  const rows = list.map((m) => ({ m, st: muridStat(m), total: jumlahOf(m), cells: Array.from({ length: maxN }, (_, i) => pmAt(m.id, i + 1)) }));
+  return { list, maxN, rows };
+}
 function viewRekap() {
-  if (!S.kelas.length) return `<section class="card glass"><div class="empty">${ic("layers")}<b>Belum ada kelas</b></div></section>`;
-  const k = curKelas();
-  const list = muridOf(k.id);
-  const cols = [];
-  for (let n = 1; n <= k.jumlah_pertemuan; n++) cols.push({ n, p: pertAt(k.id, n) });
-  const recMap = new Map(S.presensi.map((r) => [r.pertemuan_id + "|" + r.murid_id, r]));
-  const rows = list.map((m) => {
-    const cells = cols.map(({ p }) => (p ? recMap.get(p.id + "|" + m.id) : null));
-    const c = countStatus(cells.filter(Boolean));
-    const n = cells.filter(Boolean).length;
-    return { m, cells, c, n, rate: pct(c.hadir, n) };
-  });
-  const allRec = rows.flatMap((r) => r.cells.filter(Boolean));
+  if (!S.murid.length) return `<section class="card glass"><div class="empty">${ic("users")}<b>Belum ada murid</b></div></section>`;
+  const { list, maxN, rows } = rekapData();
+  const allRec = rows.flatMap((r) => r.cells.filter((x) => x?.status));
   const tc = countStatus(allRec);
-  const done = cols.filter(({ p }) => p && S.presByPert.has(p.id)).length;
-
+  const kNama = S.rekapKelas === "__none" ? "Tanpa kelas" : kelasById(S.rekapKelas)?.nama || "Semua kelas";
+  const cell = (r, n, total) => {
+    if (n > total) return `<td class="st"><span class="cell na"></span></td>`;
+    if (!r) return `<td class="st"><span class="cell none">·</span></td>`;
+    const tip = `Pertemuan ${n} · ${fmtLong(r.tanggal)}${r.status ? " · " + STATUS[r.status].label : " · belum diabsen"}${r.materi ? " · " + r.materi : ""}${r.keterangan ? " — " + r.keterangan : ""}`;
+    return `<td class="st"><span class="cell ${r.status || "sched"}" title="${esc(tip)}">${r.status ? STATUS[r.status].short : "•"}</span><small class="cd">${fmtD(r.tanggal, { day: "numeric", month: "numeric" })}</small></td>`;
+  };
   return `
   <div class="stack">
     <section class="stats">
-      <div class="stat glass"><div class="ico">${ic("users", "ic-lg")}</div><div><b>${list.length}</b><span>Murid di ${esc(k.nama)}</span></div></div>
-      <div class="stat glass"><div class="ico y">${ic("calendar", "ic-lg")}</div><div><b>${done}/${k.jumlah_pertemuan}</b><span>Pertemuan terlaksana</span></div></div>
-      <div class="stat glass"><div class="ico">${ic("trend", "ic-lg")}</div><div><b>${pct(tc.hadir, allRec.length)}%</b><span>Kehadiran kelas</span></div></div>
+      <div class="stat glass"><div class="ico">${ic("users", "ic-lg")}</div><div><b>${list.length}</b><span>Murid · ${esc(kNama)}</span></div></div>
+      <div class="stat glass"><div class="ico y">${ic("calendar", "ic-lg")}</div><div><b>${allRec.length}</b><span>Pertemuan tercatat</span></div></div>
+      <div class="stat glass"><div class="ico">${ic("trend", "ic-lg")}</div><div><b>${pct(tc.hadir, allRec.length)}%</b><span>Kehadiran</span></div></div>
       <div class="stat glass"><div class="ico b">${ic("presensi", "ic-lg")}</div><div><b>${tc.izin + tc.sakit + tc.alpa}</b><span>Izin · Sakit · Alpa</span></div></div>
     </section>
     <section class="card glass">
-      <div class="print-head"><h2>Rekap Presensi ${esc(k.nama)} — Gubuk Lentera</h2><p>Lentera Agent Susukan I · KKN Kependidikan UNY 2026 · dicetak ${fmtD(toISO(new Date()))}</p></div>
+      <div class="print-head"><h2>Rekap Presensi ${esc(kNama)} — Gubuk Lentera</h2><p>Lentera Agent Susukan I · KKN Kependidikan UNY 2026 · dicetak ${fmtD(toISO(new Date()))}</p></div>
       <div class="card-h no-print">
-        <div class="grow"><h3>Rekap ${esc(k.nama)}</h3><p>H = Hadir · I = Izin · S = Sakit · A = Alpa. Persentase dihitung dari pertemuan yang tercatat.</p></div>
-        <select class="select" style="width:auto" data-change="rekapKelas" aria-label="Pilih kelas">${S.kelas.map((x) => `<option value="${x.id}" ${x.id === k.id ? "selected" : ""}>${esc(x.nama)}</option>`).join("")}</select>
+        <div class="grow"><h3>Rekap ${esc(kNama)}</h3><p>H = Hadir · I = Izin · S = Sakit · A = Alpa · • = tanggal diatur. Tanggal tertera di bawah setiap status.</p></div>
+        ${kelasSelect("rekapKelas", S.rekapKelas)}
         <button class="btn btn-ghost" data-action="exportCsv">${ic("download")}Excel (CSV)</button>
         <button class="btn btn-ghost" data-action="print">${ic("printer")}Cetak</button>
       </div>
       ${list.length ? `<div class="table-wrap"><table class="tbl rekap">
-        <thead><tr><th class="sticky">Nama murid</th>${cols.map(({ n, p }) => `<th class="pc" title="${p ? esc(fmtLong(p.tanggal)) : "Belum dijadwalkan"}">P${n}<small>${p ? fmtD(p.tanggal, { day: "numeric", month: "numeric" }) : "–"}</small></th>`).join("")}
+        <thead><tr><th class="sticky">Nama murid</th>${Array.from({ length: maxN }, (_, i) => `<th class="pc">P${i + 1}</th>`).join("")}
           <th class="pc">H</th><th class="pc">I</th><th class="pc">S</th><th class="pc">A</th><th>Kehadiran</th></tr></thead>
-        <tbody>${rows.map((r) => `<tr><td class="sticky"><div class="who">${avatar(r.m)}<b>${esc(r.m.nama)}</b></div></td>
-          ${r.cells.map((x) => `<td class="st">${x ? `<span class="cell ${x.status}" title="${STATUS[x.status].label}${x.keterangan ? " — " + esc(x.keterangan) : ""}">${STATUS[x.status].short}</span>` : `<span class="cell none">·</span>`}</td>`).join("")}
-          <td class="st"><b>${r.c.hadir}</b></td><td class="st">${r.c.izin}</td><td class="st">${r.c.sakit}</td><td class="st">${r.c.alpa}</td>
-          <td>${r.n ? pctBar(r.rate) : `<span class="muted">–</span>`}</td></tr>`).join("")}</tbody>
-      </table></div>` : `<div class="empty">${ic("users")}<b>Belum ada murid di kelas ini</b></div>`}
+        <tbody>${rows.map(({ m, st, total, cells }) => `<tr><td class="sticky"><div class="who">${avatar(m)}<div><b>${esc(m.nama)}</b><small>${esc(kelasNama(m))} · ${st.n}/${total}</small></div></div></td>
+          ${cells.map((r, i) => cell(r, i + 1, total)).join("")}
+          <td class="st"><b>${st.c.hadir}</b></td><td class="st">${st.c.izin}</td><td class="st">${st.c.sakit}</td><td class="st">${st.c.alpa}</td>
+          <td>${st.n ? pctBar(st.rate) : `<span class="muted">–</span>`}</td></tr>`).join("")}</tbody>
+      </table></div>` : `<div class="empty">${ic("users")}<b>Tidak ada murid di pilihan ini</b></div>`}
     </section>
   </div>`;
 }
 actions.print = () => window.print();
 actions.exportCsv = () => {
-  const k = curKelas(); if (!k) return;
-  const cols = []; for (let n = 1; n <= k.jumlah_pertemuan; n++) cols.push(pertAt(k.id, n));
-  const recMap = new Map(S.presensi.map((r) => [r.pertemuan_id + "|" + r.murid_id, r]));
+  const { maxN, rows } = rekapData();
   const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const head = ["No", "Nama", ...cols.map((p, i) => `P${i + 1}${p ? " (" + p.tanggal + ")" : ""}`), "Hadir", "Izin", "Sakit", "Alpa", "% Hadir"];
+  const head = ["No", "Nama", "Kelas", ...Array.from({ length: maxN }, (_, i) => `P${i + 1}`), "Hadir", "Izin", "Sakit", "Alpa", "Tercatat", "Jumlah pertemuan", "% Hadir"];
   const lines = [head.map(q).join(";")];
-  muridOf(k.id).forEach((m, i) => {
-    const cells = cols.map((p) => (p ? recMap.get(p.id + "|" + m.id) : null));
-    const c = countStatus(cells.filter(Boolean)), n = cells.filter(Boolean).length;
-    lines.push([i + 1, m.nama, ...cells.map((x) => (x ? STATUS[x.status].short : "")), c.hadir, c.izin, c.sakit, c.alpa, pct(c.hadir, n) + "%"].map(q).join(";"));
+  rows.forEach(({ m, st, total, cells }, i) => {
+    lines.push([i + 1, m.nama, kelasNama(m),
+      ...cells.map((r, j) => (j + 1 > total ? "" : r ? `${r.status ? STATUS[r.status].short : "-"} (${fmtD(r.tanggal, { day: "2-digit", month: "2-digit", year: "numeric" })})` : "")),
+      st.c.hadir, st.c.izin, st.c.sakit, st.c.alpa, st.n, total, st.rate + "%"].map(q).join(";"));
   });
-  download(`rekap-${k.nama.replace(/\W+/g, "-").toLowerCase()}-${toISO(new Date())}.csv`, "﻿" + lines.join("\r\n"), "text/csv;charset=utf-8");
+  const kNama = S.rekapKelas === "__none" ? "tanpa-kelas" : kelasById(S.rekapKelas)?.nama || "semua-kelas";
+  download(`rekap-${kNama.replace(/\W+/g, "-").toLowerCase()}-${toISO(new Date())}.csv`, "﻿" + lines.join("\r\n"), "text/csv;charset=utf-8");
 };
 function download(name, content, type) {
   const a = document.createElement("a");
@@ -958,20 +915,23 @@ function viewPengaturan() {
   return `
   <div class="stack">
     <section class="card glass">
-      <div class="card-h"><div class="grow"><h3>Kelas & Jumlah Pertemuan</h3><p>Setiap kelas memiliki daftar murid dan nomor pertemuan sendiri.</p></div>
+      <div class="card-h"><div class="grow"><h3>Kelas</h3><p>Kelas dibuat otomatis saat menambah murid. Di sini Anda bisa mengganti nama, menghapus, atau mengatur jumlah pertemuan semua murid di satu kelas sekaligus.</p></div>
         <button class="btn btn-primary" data-action="addKelas">${ic("plus")}Tambah Kelas</button></div>
       ${S.kelas.length ? `<div class="table-wrap"><table class="tbl">
-        <thead><tr><th>Nama kelas</th><th class="num">Jumlah pertemuan</th><th class="num">Terjadwal</th><th class="num">Murid</th><th></th></tr></thead>
-        <tbody>${S.kelas.map((k) => `<tr><td><b>${esc(k.nama)}</b>${k.keterangan ? `<br><small class="muted">${esc(k.keterangan)}</small>` : ""}</td>
-          <td class="num">${k.jumlah_pertemuan}</td><td class="num">${pertOf(k.id).length}</td><td class="num">${muridOf(k.id).length}</td>
+        <thead><tr><th>Nama kelas</th><th class="num">Murid</th><th class="num">Jumlah pertemuan murid</th><th></th></tr></thead>
+        <tbody>${S.kelas.map((k) => {
+          const ms = muridIn(k.id), jml = [...new Set(ms.map(jumlahOf))].sort((a, b) => a - b);
+          return `<tr><td><b>${esc(k.nama)}</b>${k.keterangan ? `<br><small class="muted">${esc(k.keterangan)}</small>` : ""}</td>
+          <td class="num">${ms.length}</td><td class="num">${jml.length ? jml.join(", ") : "–"}</td>
           <td><div class="actions"><button class="icon-btn" data-action="editKelas" data-id="${k.id}" aria-label="Ubah">${ic("edit")}</button>
-          <button class="icon-btn danger" data-action="delKelas" data-id="${k.id}" aria-label="Hapus">${ic("trash")}</button></div></td></tr>`).join("")}</tbody></table></div>`
-        : `<div class="empty">${ic("layers")}<b>Belum ada kelas</b></div>`}
+          <button class="icon-btn danger" data-action="delKelas" data-id="${k.id}" aria-label="Hapus">${ic("trash")}</button></div></td></tr>`;
+        }).join("")}</tbody></table></div>`
+        : `<div class="empty">${ic("layers")}<b>Belum ada kelas</b>Kelas otomatis dibuat saat menambah murid.</div>`}
     </section>
     <section class="card glass">
       <div class="card-h"><div class="grow"><h3>Database</h3><p>Sumber penyimpanan data aplikasi.</p></div></div>
       <div class="kv"><span>Mode</span><b>${DB.mode === "supabase" ? "Supabase (online)" : "Lokal — tersimpan di browser ini"}</b></div>
-      <div class="kv"><span>Jumlah data</span><span>${S.murid.length} murid · ${S.pertemuan.length} pertemuan · ${S.presensi.length} presensi</span></div>
+      <div class="kv"><span>Jumlah data</span><span>${S.kelas.length} kelas · ${S.murid.length} murid · ${S.pm.length} pertemuan</span></div>
       ${DB.mode === "local" ? `<p class="muted" style="font-size:13px">Data mode lokal hanya ada di perangkat ini. Untuk dipakai bersama banyak perangkat, isi konfigurasi Supabase di <code>js/config.js</code> (lihat README).</p>` : ""}
       <div class="toolbar mt">
         <button class="btn btn-ghost" data-action="backup">${ic("download")}Unduh cadangan (JSON)</button>
@@ -985,37 +945,42 @@ actions.addKelas = () => kelasForm(null);
 actions.editKelas = (el) => kelasForm(kelasById(el.dataset.id));
 actions.delKelas = async (el) => {
   const k = kelasById(el.dataset.id); if (!k) return;
-  if (!(await confirmBox(`Hapus kelas <b>${esc(k.nama)}</b>? Semua pertemuan & presensinya ikut terhapus. Murid tetap ada namun menjadi "tanpa kelas".`, { ok: "Hapus kelas" }))) return;
+  const n = muridIn(k.id).length;
+  if (!(await confirmBox(`Hapus kelas <b>${esc(k.nama)}</b>?${n ? ` ${n} murid di kelas ini tetap ada (beserta presensinya) namun menjadi "tanpa kelas".` : ""}`, { ok: "Hapus kelas" }))) return;
   await withBusy(null, async () => { await DB.remove("kelas", k.id); await loadAll(); render(); toast("Kelas dihapus"); });
 };
 function kelasForm(k) {
   const isNew = !k;
+  const ms = k ? muridIn(k.id) : [];
+  const minAll = Math.max(1, ...ms.map((m) => maxNomor(m.id)));
   const md = modal({
     title: isNew ? "Tambah Kelas" : "Ubah Kelas",
     body: `<form id="kForm" style="display:grid;gap:14px">
-      <label class="field"><span>Nama kelas *</span><input class="input" name="nama" required maxlength="60" value="${esc(k?.nama || "")}" placeholder="cth. Kelas SD 4–6"></label>
-      <label class="field"><span>Jumlah pertemuan *</span><input class="input" type="number" name="jumlah_pertemuan" min="1" max="100" required value="${k?.jumlah_pertemuan || 12}"><small>Nomor 1 sampai jumlah ini akan tampil di halaman Presensi.</small></label>
-      <label class="field"><span>Keterangan</span><input class="input" name="keterangan" maxlength="120" value="${esc(k?.keterangan || "")}" placeholder="cth. Senin & Kamis, 15.30"></label></form>`,
+      <label class="field"><span>Nama kelas *</span><input class="input" name="nama" required maxlength="60" value="${esc(k?.nama || "")}" placeholder="cth. Kelas 4 SD"></label>
+      <label class="field"><span>Keterangan</span><input class="input" name="keterangan" maxlength="120" value="${esc(k?.keterangan || "")}" placeholder="cth. Senin & Kamis, 15.30"></label>
+      ${ms.length ? `<label class="field"><span>Samakan jumlah pertemuan semua murid (opsional)</span><input class="input" type="number" name="jml" min="${minAll}" max="100" placeholder="Kosongkan bila tidak diubah">
+        <small>Mengubah jumlah pertemuan ${ms.length} murid di kelas ini sekaligus${minAll > 1 ? ` (minimal ${minAll})` : ""}.</small></label>` : ""}
+    </form>`,
     foot: `<button class="btn btn-ghost" data-close>Batal</button><button class="btn btn-primary" data-save>${ic("check")}Simpan</button>`,
   });
   const f = $("#kForm", md);
   f.onsubmit = (e) => { e.preventDefault(); $("[data-save]", md).click(); };
   $("[data-save]", md).onclick = (e) => {
     if (!f.reportValidity()) return;
-    const row = { nama: f.nama.value.trim(), jumlah_pertemuan: Number(f.jumlah_pertemuan.value), keterangan: f.keterangan.value.trim() || null };
-    if (!isNew) {
-      const maxUsed = Math.max(0, ...pertOf(k.id).map((p) => p.nomor));
-      if (row.jumlah_pertemuan < maxUsed) { toast(`Pertemuan ${maxUsed} sudah terisi. Reset dulu atau isi minimal ${maxUsed}.`, "err"); return; }
-    }
+    const row = { nama: f.nama.value.trim().replace(/\s+/g, " "), keterangan: f.keterangan.value.trim() || null };
+    const dup = S.kelas.find((x) => x.id !== k?.id && x.nama.toLowerCase() === row.nama.toLowerCase());
+    if (dup) { toast(`Kelas "${dup.nama}" sudah ada`, "err"); return; }
+    const jml = f.jml?.value ? Number(f.jml.value) : null;
     withBusy(e.currentTarget, async () => {
-      if (isNew) { const r = await DB.insert("kelas", row); S.kelas.push(r); setKelas(r.id); }
+      if (isNew) S.kelas.push(await DB.insert("kelas", row));
       else Object.assign(k, await DB.update("kelas", k.id, row));
+      if (jml) for (const m of ms) if (m.jumlah_pertemuan !== jml) Object.assign(m, await DB.update("murid", m.id, { jumlah_pertemuan: jml }));
       reindex(); md.close(); render(); toast(isNew ? "Kelas ditambahkan" : "Kelas diperbarui");
     });
   };
 }
 actions.backup = () => {
-  const data = DB.mode === "local" ? DB.exportLocal() : { kelas: S.kelas, murid: S.murid, pertemuan: S.pertemuan, presensi: S.presensi };
+  const data = DB.mode === "local" ? DB.exportLocal() : { kelas: S.kelas, murid: S.murid, pertemuan_murid: S.pm };
   download(`cadangan-gubuk-lentera-${toISO(new Date())}.json`, JSON.stringify(data, null, 2), "application/json");
 };
 actions.restore = () => {
@@ -1029,7 +994,7 @@ actions.restore = () => {
   inp.click();
 };
 actions.resetLocal = async () => {
-  if (!(await confirmBox("Hapus SEMUA data lokal (murid, kelas, presensi, akun)? Tindakan ini tidak bisa dibatalkan.", { ok: "Hapus semua" }))) return;
+  if (!(await confirmBox("Hapus SEMUA data lokal (murid, kelas, presensi)? Tindakan ini tidak bisa dibatalkan.", { ok: "Hapus semua" }))) return;
   DB.resetLocal(); location.hash = ""; location.reload();
 };
 

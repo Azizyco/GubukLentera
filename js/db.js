@@ -26,7 +26,25 @@ const DB = (() => {
   function lload() {
     if (mem) return mem;
     try { mem = JSON.parse(localStorage.getItem(LKEY)); } catch { mem = null; }
+    if (mem && migrate(mem)) lsave();
     return mem;
+  }
+  // Format lama (pertemuan per kelas) → format baru (pertemuan per murid)
+  function migrate(d) {
+    if (Array.isArray(d.pertemuan_murid)) return false;
+    d.pertemuan_murid = [];
+    const pert = d.pertemuan || [], pres = d.presensi || [];
+    const kelasJml = new Map((d.kelas || []).map((k) => [k.id, k.jumlah_pertemuan]));
+    for (const m of d.murid || []) {
+      if (!m.jumlah_pertemuan) m.jumlah_pertemuan = kelasJml.get(m.kelas_id) || 12;
+      for (const p of pert.filter((x) => x.kelas_id === m.kelas_id)) {
+        const r = pres.find((x) => x.pertemuan_id === p.id && x.murid_id === m.id);
+        d.pertemuan_murid.push({ id: uid(), murid_id: m.id, nomor: p.nomor, tanggal: p.tanggal, materi: p.materi || null,
+          status: r?.status || null, keterangan: r?.keterangan || null, created_at: p.created_at || now(), updated_at: now() });
+      }
+    }
+    delete d.pertemuan; delete d.presensi;
+    return true;
   }
   function lsave() {
     try { localStorage.setItem(LKEY, JSON.stringify(mem)); }
@@ -34,10 +52,7 @@ const DB = (() => {
   }
   async function seed() {
     if (lload()) return;
-    mem = {
-      kelas: [],
-      murid: [], pertemuan: [], presensi: [],
-    };
+    mem = { kelas: [], murid: [], pertemuan_murid: [] };
     lsave();
   }
   const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -57,14 +72,8 @@ const DB = (() => {
       const d = lload();
       d[t] = d[t].filter((x) => x.id !== id);
       // relasi (meniru ON DELETE di database)
-      if (t === "kelas") {
-        d.murid.forEach((m) => { if (m.kelas_id === id) m.kelas_id = null; });
-        const pids = new Set(d.pertemuan.filter((p) => p.kelas_id === id).map((p) => p.id));
-        d.pertemuan = d.pertemuan.filter((p) => p.kelas_id !== id);
-        d.presensi = d.presensi.filter((p) => !pids.has(p.pertemuan_id));
-      }
-      if (t === "murid") d.presensi = d.presensi.filter((p) => p.murid_id !== id);
-      if (t === "pertemuan") d.presensi = d.presensi.filter((p) => p.pertemuan_id !== id);
+      if (t === "kelas") d.murid.forEach((m) => { if (m.kelas_id === id) m.kelas_id = null; });
+      if (t === "murid") d.pertemuan_murid = d.pertemuan_murid.filter((p) => p.murid_id !== id);
       lsave();
     },
     async upsert(t, rows, keys) {
@@ -107,7 +116,7 @@ const DB = (() => {
     mode,
     async init() { if (!useSb) await seed(); },
 
-    // ----- CRUD generik: kelas, murid, pertemuan, presensi -----
+    // ----- CRUD generik: kelas, murid, pertemuan_murid -----
     list: (t) => store.list(t),
     insert: (t, row) => store.insert(t, row),
     update: (t, id, patch) => store.update(t, id, patch),
@@ -141,7 +150,8 @@ const DB = (() => {
     // ----- cadangan (mode lokal) -----
     exportLocal() { return clone(lload()); },
     importLocal(data) {
-      for (const k of ["kelas", "murid", "pertemuan", "presensi"])
+      migrate(data);
+      for (const k of ["kelas", "murid", "pertemuan_murid"])
         if (!Array.isArray(data[k])) throw new Error(`File cadangan tidak valid (tabel "${k}" tidak ada)`);
       mem = data; lsave();
     },

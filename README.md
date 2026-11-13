@@ -8,12 +8,12 @@ Website dibuka **tanpa login**: splash screen animasi logo tampil saat memuat, l
 | Menu | Fungsi |
 |---|---|
 | Dashboard | Statistik murid, kelas, pertemuan terlaksana, rata-rata kehadiran, grafik per pertemuan, murid yang perlu perhatian |
-| Data Murid | Tambah / ubah / hapus / cari murid (nama, kelas, JK, tgl lahir, sekolah, HP/WA, orang tua, alamat, **foto**) |
-| Presensi | Klik nomor pertemuan → popup kalender (tanggal, bulan, tahun) → isi Hadir/Izin/Sakit/Alpa → simpan. Bisa diedit kapan saja |
+| Data Murid | Tambah / ubah / hapus / cari murid (nama, kelas — diketik langsung, **jumlah pertemuan**, JK, tgl lahir, sekolah, HP/WA, orang tua, alamat, **foto dari kamera/galeri**) |
+| Presensi | **Per murid**: pilih murid → klik nomor pertemuannya → popup kalender (tanggal, bulan, tahun) + status Hadir/Izin/Sakit/Alpa → simpan. Setiap murid punya jadwal sendiri |
 | Rekap Presensi | Tabel murid × pertemuan, total H/I/S/A, persentase, ekspor CSV (Excel), cetak |
-| Pengaturan | Kelola kelas & jumlah pertemuan, cadangan data |
+| Pengaturan | Kelola kelas (ganti nama, hapus, samakan jumlah pertemuan sekelas), cadangan data |
 
-Murid yang ditambahkan otomatis muncul di semua pertemuan kelasnya — tidak perlu input dua kali.
+Murid yang ditambahkan langsung muncul di halaman Presensi dengan nomor pertemuan sebanyak jumlah pertemuannya. Kelas dibuat otomatis dari nama kelas yang diketik.
 
 ## Mencoba langsung (mode lokal)
 Tanpa konfigurasi apa pun, aplikasi berjalan dalam **mode lokal**: data disimpan di browser.
@@ -27,6 +27,7 @@ Tanpa konfigurasi apa pun, aplikasi berjalan dalam **mode lokal**: data disimpan
 ## Menghubungkan ke Supabase
 1. Buat proyek di https://supabase.com.
 2. Buka **SQL Editor**, tempel seluruh isi [`supabase/schema.sql`](supabase/schema.sql), lalu **Run**.
+   *Database lama (versi pertemuan per kelas)?* Jalankan [`supabase/migrasi-pertemuan-per-murid.sql`](supabase/migrasi-pertemuan-per-murid.sql) sekali — data lama ikut dipindahkan.
 3. Buka **Project Settings → API**, salin *Project URL* dan *anon public key* ke [`js/config.js`](js/config.js).
 4. Muat ulang website.
 
