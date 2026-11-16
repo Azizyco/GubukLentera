@@ -8,12 +8,12 @@ Website dibuka **tanpa login**: splash screen animasi logo tampil saat memuat, l
 | Menu | Fungsi |
 |---|---|
 | Dashboard | Statistik murid, kelas, pertemuan terlaksana, rata-rata kehadiran, grafik per pertemuan, murid yang perlu perhatian |
-| Data Murid | Tambah / ubah / hapus / cari murid (nama, kelas — diketik langsung, **jumlah pertemuan**, JK, tgl lahir, sekolah, HP/WA, orang tua, alamat, **foto dari kamera/galeri**) |
-| Presensi | **Per murid**: pilih murid → klik nomor pertemuannya → popup kalender (tanggal, bulan, tahun) + status Hadir/Izin/Sakit/Alpa → simpan. Setiap murid punya jadwal sendiri |
-| Rekap Presensi | Tabel murid × pertemuan, total H/I/S/A, persentase, ekspor CSV (Excel), cetak |
-| Pengaturan | Kelola kelas (ganti nama, hapus, samakan jumlah pertemuan sekelas), cadangan data |
+| Data Murid | Tambah / ubah / hapus / cari murid (nama, kelas & asal sekolah — diketik langsung (cth. `1 SDN Barongan`), JK, tgl lahir, sekolah, HP/WA, orang tua, alamat, **foto dari kamera/galeri**) |
+| Presensi | **Per murid, tanpa batas pertemuan** (bimbel terbuka): pilih murid → klik **+ Pertemuan baru** setiap ia datang → popup kalender + status Hadir/Izin/Sakit/Alpa → simpan |
+| Rekap Presensi | Tabel murid × pertemuan, total H/I/S/A, tanggal terakhir hadir, ekspor CSV (Excel), cetak |
+| Pengaturan | Kelola kelas (ganti nama, hapus), cadangan data |
 
-Murid yang ditambahkan langsung muncul di halaman Presensi dengan nomor pertemuan sebanyak jumlah pertemuannya. Kelas dibuat otomatis dari nama kelas yang diketik.
+Murid yang ditambahkan langsung muncul di halaman Presensi; nomor pertemuannya bertambah sendiri setiap kali ia datang. Kelas dibuat otomatis dari nama kelas yang diketik.
 
 ## Mencoba langsung (mode lokal)
 Tanpa konfigurasi apa pun, aplikasi berjalan dalam **mode lokal**: data disimpan di browser.
