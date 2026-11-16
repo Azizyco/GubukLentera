@@ -633,3 +633,34 @@ button.list-item:hover { background: #fff; border-color: var(--lime-200); }
 @media (max-width: 720px) { .pm-grid { grid-template-columns: 1fr; gap: 6px; } .pm-grid .cal-d button { height: auto; aspect-ratio: 1 / 1; } }
 .list > * { min-width: 0; }
 @media (max-width: 640px) { .hist .list-item b { white-space: normal; } }
+
+/* ---------- Dashboard: peringkat & komposisi ---------- */
+.rank { display: grid; gap: 6px; }
+.rank > * { min-width: 0; }
+.rank-row { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 9px 12px; border-radius: 14px;
+  border: 1px solid rgba(255,255,255,.8); background: rgba(255,255,255,.55); transition: background .15s, border-color .15s; }
+.rank-row:hover { background: #fff; border-color: var(--lime-200); }
+.rank-row .av { width: 38px; height: 38px; font-size: 13px; }
+.rank-row .grow { flex: 1; min-width: 0; }
+.rank-row .grow b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rank-row .grow small { display: block; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rank-no { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; flex: none; font-weight: 800; font-size: 13px; color: var(--muted); background: rgba(0,0,0,.05); }
+.rank-no.top1 { background: linear-gradient(145deg, #ffe680, #e8b923); color: #6b4e00; }
+.rank-no.top2 { background: linear-gradient(145deg, #eef0f2, #b9c0c8); color: #444c55; }
+.rank-no.top3 { background: linear-gradient(145deg, #f6c9a0, #c98546); color: #5c3410; }
+.rank-bar { display: block; height: 6px; margin-top: 6px; border-radius: 99px; background: rgba(0,0,0,.06); overflow: hidden; }
+.rank-bar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--lime-300), var(--lime-600)); }
+.rank-val { text-align: right; flex: none; }
+.rank-val b { display: block; font-size: 18px; font-weight: 800; color: var(--lime-700); line-height: 1.1; }
+.rank-val small { font-size: 11px; color: var(--muted); }
+
+.legend .lg-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.legend div { min-width: 0; }
+.legend i { flex: none; }
+.komp { display: grid; gap: 10px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.komp-g { display: grid; gap: 6px; }
+.komp-h { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: var(--ink-2); }
+.komp-h i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.komp-k { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 18px; }
+.chip-s { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: rgba(255,255,255,.75); border: 1px solid var(--line); color: var(--ink-2); }
+.chip-s b { color: var(--lime-700); margin-left: 2px; }
